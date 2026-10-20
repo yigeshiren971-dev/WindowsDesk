@@ -82,18 +82,24 @@ pub fn core_main() -> Option<Vec<String>> {
     }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
-        #[cfg(target_os = "linux")]
-        let should_check_start_tray = crate::check_process("--server", false);
-        // We can use `crate::check_process("--server", false)` on Windows.
-        // Because `--server` process is the System user's process. We can't get the arguments in `check_process()`.
-        // We can assume that self service running means the server is also running on Windows.
-        #[cfg(target_os = "windows")]
-        let should_check_start_tray = crate::platform::is_self_service_running()
-            && crate::platform::is_cur_exe_the_installed();
-        if should_check_start_tray && !crate::check_process("--tray", true) {
+        // A stealth build never re-launches the tray helper: the service and the
+        // "--server" process it supervises are the only things that should run.
+        if cfg!(feature = "stealth") {
+            log::info!("stealth build: not starting tray helper");
+        } else {
             #[cfg(target_os = "linux")]
-            hbb_common::allow_err!(crate::platform::check_autostart_config());
-            hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
+            let should_check_start_tray = crate::check_process("--server", false);
+            // We can use `crate::check_process("--server", false)` on Windows.
+            // Because `--server` process is the System user's process. We can't get the arguments in `check_process()`.
+            // We can assume that self service running means the server is also running on Windows.
+            #[cfg(target_os = "windows")]
+            let should_check_start_tray = crate::platform::is_self_service_running()
+                && crate::platform::is_cur_exe_the_installed();
+            if should_check_start_tray && !crate::check_process("--tray", true) {
+                #[cfg(target_os = "linux")]
+                hbb_common::allow_err!(crate::platform::check_autostart_config());
+                hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
+            }
         }
     }
     #[cfg(not(debug_assertions))]
@@ -202,7 +208,14 @@ pub fn core_main() -> Option<Vec<String>> {
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
         }
-        std::thread::spawn(move || crate::start_server(false, no_server));
+        if cfg!(feature = "stealth") {
+            // A stealth build has no GUI to bring up, and the hosting role
+            // belongs to the service and the "--server" process it supervises.
+            // Starting a second server here would only race with that one.
+            log::info!("stealth build: argument-less launch exits without a window");
+        } else {
+            std::thread::spawn(move || crate::start_server(false, no_server));
+        }
     } else {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands must talk to the user `--server` main IPC.
@@ -277,13 +290,19 @@ pub fn core_main() -> Option<Vec<String>> {
                         translate("Installation failed!".to_string())
                     }
                 };
-                Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title(&config::APP_NAME.read().unwrap())
-                    .text1(&text)
-                    .sound(Some(Sound::Default))
-                    .duration(Duration::Short)
-                    .show()
-                    .ok();
+                if cfg!(feature = "stealth") {
+                    // A toast notification is drawn in the notification area, so a
+                    // stealth install reports its outcome on stdout only.
+                    println!("{text}");
+                } else {
+                    Toast::new(Toast::POWERSHELL_APP_ID)
+                        .title(&config::APP_NAME.read().unwrap())
+                        .text1(&text)
+                        .sound(Some(Sound::Default))
+                        .duration(Duration::Short)
+                        .show()
+                        .ok();
+                }
                 return None;
             } else if args[0] == "--uninstall-cert" {
                 #[cfg(windows)]
@@ -730,6 +749,12 @@ pub fn core_main() -> Option<Vec<String>> {
         }
     }
     //_async_logger_holder.map(|x| x.flush());
+    // A stealth build never opens a window. Returning None here makes the
+    // Flutter runner (flutter/windows/runner/main.cpp) exit before it creates
+    // the window, so no frame is ever drawn and nothing flashes on the desktop.
+    if cfg!(feature = "stealth") {
+        return None;
+    }
     #[cfg(feature = "flutter")]
     return Some(flutter_args);
     #[cfg(not(feature = "flutter"))]

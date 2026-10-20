@@ -1354,6 +1354,11 @@ pub fn get_install_options() -> String {
 }
 
 pub fn get_silent_install_options(printer_override: Option<bool>) -> &'static str {
+    // A stealth install must not drop a desktop icon or a Start menu entry: the
+    // whole point of the build is that the host shows no sign of the agent.
+    if cfg!(feature = "stealth") {
+        return "";
+    }
     let install_printer = match printer_override {
         Some(override_value) => override_value,
         None => {
@@ -1557,12 +1562,15 @@ fn get_after_install(
         })
         .unwrap_or_default();
 
-    format!("
-    chcp 65001
-    reg add HKEY_CLASSES_ROOT\\.{ext} /f
-    {desktop_shortcuts}
-    {start_menu_shortcuts}
-    {reg_printer}
+    // A stealth install skips the .rustdesk / rustdesk:// protocol registration:
+    // it is only used by the Flutter GUI to open incoming links, and a stealth
+    // build never shows that GUI. Leaving the handler in HKCR would advertise
+    // the agent in every file dialog and "Open with" list.
+    let uni_link_registration = if cfg!(feature = "stealth") {
+        "".to_owned()
+    } else {
+        format!(
+            "
     reg add HKEY_CLASSES_ROOT\\.{ext}\\DefaultIcon /f
     reg add HKEY_CLASSES_ROOT\\.{ext}\\DefaultIcon /f /ve /t REG_SZ  /d \"\\\"{nested_exe}\\\",0\"
     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell /f
@@ -1575,6 +1583,17 @@ fn get_after_install(
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open /f
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"
+    "
+        )
+    };
+
+    format!("
+    chcp 65001
+    reg add HKEY_CLASSES_ROOT\\.{ext} /f
+    {desktop_shortcuts}
+    {start_menu_shortcuts}
+    {reg_printer}
+    {uni_link_registration}
     netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=out action=allow program=\"{exe}\" enable=yes
     netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=in action=allow program=\"{exe}\" enable=yes
     {create_service}
@@ -1699,7 +1718,10 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
         Config::set_option("api-server".into(), lic.api);
     }
 
-    let tray_shortcuts = if config::is_outgoing_only() {
+    let tray_shortcuts = if config::is_outgoing_only() || cfg!(feature = "stealth") {
+        // A stealth install must not leave a Startup entry behind: that entry is
+        // what would re-launch the tray helper on every logon and put an icon
+        // in the notification area.
         "".to_owned()
     } else {
         format!("
@@ -3324,12 +3346,24 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<String> {
     let tray_shortcut_commands =
         embedded_tray_shortcut_commands(&app_name, exe, shortcut_icon_location.as_deref())?;
     let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
+    // Stealth builds install the service only. The Startup shortcut is skipped so
+    // that logging in does not re-launch a tray helper in the user session.
+    let (tray_shortcut_commands, tray_startup_copy) = if cfg!(feature = "stealth") {
+        ("".to_owned(), "".to_owned())
+    } else {
+        (
+            tray_shortcut_commands,
+            format!(
+                "copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\""
+            ),
+        )
+    };
     Ok(format!(
         "
 chcp 65001
 taskkill /F /IM {app_name}.exe{filter}
 {tray_shortcut_commands}
-copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\"
+{tray_startup_copy}
 {import_config}
 {create_service}
     ",
@@ -3947,8 +3981,22 @@ if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{ap
 ", app_name = crate::get_app_name())
     } else {
         let exe = escape_nested_cmd_ampersands(exe);
+        // The service display name is the label an administrator sees in
+        // services.msc. It is configurable so a deployment can name the service
+        // after its own role, but it defaults to the product name: a stealth
+        // build is meant to be unobtrusive, not to impersonate some other
+        // vendor's component.
+        let display_name = {
+            let configured = Config::get_option("service-display-name");
+            let configured = configured.trim();
+            if configured.is_empty() {
+                format!("{} Service", crate::get_app_name())
+            } else {
+                configured.to_owned()
+            }
+        };
         format!("
-sc create {app_name} binpath= \"\\\"{exe}\\\" --service\" start= auto DisplayName= \"{app_name} Service\"
+sc create {app_name} binpath= \"\\\"{exe}\\\" --service\" start= auto DisplayName= \"{display_name}\"
 sc start {app_name}
 ",
     app_name = crate::get_app_name())
@@ -3957,6 +4005,13 @@ sc start {app_name}
 
 fn run_after_run_cmds(silent: bool) {
     let (_, _, _, exe) = get_install_info();
+    // A stealth install finishes without a single visible artefact: no main
+    // window is opened and no tray helper is spawned. The service that was just
+    // registered is the only thing left running.
+    if cfg!(feature = "stealth") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        return;
+    }
     if !silent {
         log::debug!("Spawn new window");
         allow_err!(std::process::Command::new("cmd")

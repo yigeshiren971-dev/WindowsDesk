@@ -47,6 +47,23 @@ unix-file-copy-paste = [
 ]
 screencapturekit = ["cpal/screencapturekit"]
 
+# Stealth agent build: the process is deployed as a Windows service only.
+#
+# With this feature the binary is compiled to leave no user-visible trace of its
+# own:
+#   * no tray icon is ever created (src/tray.rs),
+#   * the installer never writes the "Tray" shortcut into the Startup folder and
+#     never creates desktop / Start menu shortcuts (src/platform/windows.rs),
+#   * the installer never spawns the tray helper or the GUI after installing
+#     (src/platform/windows.rs),
+#   * the silent installer does not raise a toast notification (src/core_main.rs),
+#   * an argument-less launch never opens the Flutter GUI (src/core_main.rs).
+#
+# Remote control is provided exclusively by the "--service" (Session 0) process
+# and the "--server" process it launches into the logged-on user session, so
+# the host stays controllable while nothing is drawn on the desktop.
+stealth = []
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
