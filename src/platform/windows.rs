@@ -1542,25 +1542,41 @@ fn get_after_install(
     hcu.delete_subkey_all(format!("Software\\Classes\\{}", exe))
         .ok();
 
-    let desktop_shortcuts = reg_value_desktop_shortcuts
-        .map(|v| {
-            format!("reg add HKEY_CLASSES_ROOT\\.{ext} /f /v {REG_NAME_INSTALL_DESKTOPSHORTCUTS} /t REG_SZ /d \"{v}\"")
-        })
-        .unwrap_or_default();
-    let start_menu_shortcuts = reg_value_start_menu_shortcuts
-        .map(|v| {
-            format!(
-                "reg add HKEY_CLASSES_ROOT\\.{ext} /f /v {REG_NAME_INSTALL_STARTMENUSHORTCUTS} /t REG_SZ /d \"{v}\""
-            )
-        })
-        .unwrap_or_default();
-    let reg_printer = reg_value_printer
-        .map(|v| {
-            format!(
-                "reg add HKEY_CLASSES_ROOT\\.{ext} /f /v {REG_NAME_INSTALL_PRINTER} /t REG_SZ /d \"{v}\""
-            )
-        })
-        .unwrap_or_default();
+    // These three values live under the .ext protocol key. Writing them with
+    // `reg add <key> /v <value>` creates that key as a side effect, so a stealth
+    // build has to skip them as well - otherwise the key reappears even though
+    // the protocol handler itself was never registered.
+    let desktop_shortcuts = if cfg!(feature = "stealth") {
+        "".to_owned()
+    } else {
+        reg_value_desktop_shortcuts
+            .map(|v| {
+                format!("reg add HKEY_CLASSES_ROOT\\.{ext} /f /v {REG_NAME_INSTALL_DESKTOPSHORTCUTS} /t REG_SZ /d \"{v}\"")
+            })
+            .unwrap_or_default()
+    };
+    let start_menu_shortcuts = if cfg!(feature = "stealth") {
+        "".to_owned()
+    } else {
+        reg_value_start_menu_shortcuts
+            .map(|v| {
+                format!(
+                    "reg add HKEY_CLASSES_ROOT\\.{ext} /f /v {REG_NAME_INSTALL_STARTMENUSHORTCUTS} /t REG_SZ /d \"{v}\""
+                )
+            })
+            .unwrap_or_default()
+    };
+    let reg_printer = if cfg!(feature = "stealth") {
+        "".to_owned()
+    } else {
+        reg_value_printer
+            .map(|v| {
+                format!(
+                    "reg add HKEY_CLASSES_ROOT\\.{ext} /f /v {REG_NAME_INSTALL_PRINTER} /t REG_SZ /d \"{v}\""
+                )
+            })
+            .unwrap_or_default()
+    };
 
     // A stealth install skips the .rustdesk / rustdesk:// protocol registration:
     // it is only used by the Flutter GUI to open incoming links, and a stealth
@@ -1571,6 +1587,7 @@ fn get_after_install(
     } else {
         format!(
             "
+    reg add HKEY_CLASSES_ROOT\\.{ext} /f
     reg add HKEY_CLASSES_ROOT\\.{ext}\\DefaultIcon /f
     reg add HKEY_CLASSES_ROOT\\.{ext}\\DefaultIcon /f /ve /t REG_SZ  /d \"\\\"{nested_exe}\\\",0\"
     reg add HKEY_CLASSES_ROOT\\.{ext}\\shell /f
@@ -1589,7 +1606,6 @@ fn get_after_install(
 
     format!("
     chcp 65001
-    reg add HKEY_CLASSES_ROOT\\.{ext} /f
     {desktop_shortcuts}
     {start_menu_shortcuts}
     {reg_printer}
@@ -1734,9 +1750,11 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         // No need to use `|| true` here.
         // The script will not exit even if `--install-remote-printer` panics.
         format!("\"{}\" --install-remote-printer", &src_exe)
-    } else if is_win_10_or_greater() {
+    } else if is_win_10_or_greater() && !cfg!(feature = "stealth") {
         format!("\"{}\" --uninstall-remote-printer", &src_exe)
     } else {
+        // A stealth build never installs the remote printer, and it must not
+        // remove one that belongs to another installation either.
         "".to_owned()
     };
 
@@ -2136,6 +2154,11 @@ pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
 pub fn update_install_option(k: &str, v: &str) -> ResultType<()> {
     // Don't update registry if not installed or not server process.
     if !is_installed() || !crate::is_server() {
+        return Ok(());
+    }
+    // A stealth build does not register the .ext protocol handler, and writing
+    // this value would recreate that key from the running server process.
+    if cfg!(feature = "stealth") {
         return Ok(());
     }
     if ![REG_NAME_INSTALL_PRINTER].contains(&k) || !["0", "1"].contains(&v) {

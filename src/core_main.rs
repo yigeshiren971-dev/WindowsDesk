@@ -48,6 +48,11 @@ pub fn core_main() -> Option<Vec<String>> {
     let mut _is_flutter_invoke_new_connection = false;
     let mut no_server = false;
     let mut arg_exe = Default::default();
+    // Set when a stealth build handled an argument-less launch. Such a launch
+    // must end without opening a window; an explicit request (--install, --cm,
+    // a uni-link) still brings the GUI up, so the original features stay
+    // reachable on demand.
+    let mut stealth_silent_launch = false;
     for arg in std::env::args() {
         if i == 0 {
             arg_exe = arg;
@@ -208,10 +213,12 @@ pub fn core_main() -> Option<Vec<String>> {
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
         }
-        if cfg!(feature = "stealth") {
-            // A stealth build has no GUI to bring up, and the hosting role
-            // belongs to the service and the "--server" process it supervises.
-            // Starting a second server here would only race with that one.
+        if cfg!(feature = "stealth") && args.is_empty() {
+            // A stealth build has no GUI to bring up on an argument-less launch,
+            // and the hosting role belongs to the service and the "--server"
+            // process it supervises. Starting a second server here would only
+            // race with that one.
+            stealth_silent_launch = true;
             log::info!("stealth build: argument-less launch exits without a window");
         } else {
             std::thread::spawn(move || crate::start_server(false, no_server));
@@ -749,10 +756,11 @@ pub fn core_main() -> Option<Vec<String>> {
         }
     }
     //_async_logger_holder.map(|x| x.flush());
-    // A stealth build never opens a window. Returning None here makes the
-    // Flutter runner (flutter/windows/runner/main.cpp) exit before it creates
-    // the window, so no frame is ever drawn and nothing flashes on the desktop.
-    if cfg!(feature = "stealth") {
+    // A silent launch in a stealth build never opens a window: returning None
+    // here makes the Flutter runner (flutter/windows/runner/main.cpp) exit
+    // before it creates the window, so no frame is ever drawn and nothing
+    // flashes on the desktop. An explicit request still reaches the GUI.
+    if stealth_silent_launch {
         return None;
     }
     #[cfg(feature = "flutter")]
