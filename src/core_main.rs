@@ -283,6 +283,13 @@ pub fn core_main() -> Option<Vec<String>> {
                     log::error!("Failed to before-uninstall: {}", err);
                 }
                 return None;
+            } else if args[0] == "--show-id" {
+                // Shows the device id in a small window and waits for it to be
+                // closed. The install starts this in a process of its own, so
+                // closing the window ends that process and leaves nothing
+                // behind.
+                crate::platform::windows::show_device_id_window();
+                return None;
             } else if args[0] == "--silent-install" {
                 if config::is_disable_installation() {
                     return None;

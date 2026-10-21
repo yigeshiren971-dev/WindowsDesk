@@ -97,9 +97,11 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod acl;
+mod id_window;
 mod installer_handoff;
 mod installer_shell;
 mod msi_registry;
+pub use id_window::show_device_id_window;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::{
     set_path_permission, set_path_permission_for_portable_service_shmem_dir,
@@ -1808,8 +1810,32 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         import_config = get_import_config(&exe),
     );
     run_cmds(cmds, debug, "install")?;
+    show_device_id_after_install(&exe);
     run_after_run_cmds(silent);
     Ok(())
+}
+
+/// After the install finished, put the device id on screen once.
+///
+/// A stealth build keeps the host free of visible artefacts, but whoever just
+/// deployed it still has to learn the id to be able to connect. The window is a
+/// separate short lived process: closing it ends that process, so nothing is
+/// left running and the boot path - the service and the "--server" process it
+/// supervises - stays silent.
+///
+/// The marker keeps this to the first install of the agent. It lives in the
+/// user configuration, and uninstalling clears it again, so installing the
+/// agent on a machine again shows the window again.
+fn show_device_id_after_install(exe: &str) {
+    if !cfg!(feature = "stealth") {
+        return;
+    }
+    const MARKER: &str = "install-id-window-shown";
+    if Config::get_option(MARKER) == "Y" {
+        return;
+    }
+    Config::set_option(MARKER.to_owned(), "Y".to_owned());
+    allow_err!(run_exe_in_cur_session(exe, vec!["--show-id"], true));
 }
 
 pub fn run_after_install() -> ResultType<()> {
@@ -1899,6 +1925,10 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
 }
 
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
+    // The "show the device id after the install" marker lives in the user
+    // configuration, which the uninstall does not remove. Clear it here so
+    // that installing the agent on this machine again shows the window again.
+    Config::set_option("install-id-window-shown".to_owned(), "".to_owned());
     run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
 }
 
