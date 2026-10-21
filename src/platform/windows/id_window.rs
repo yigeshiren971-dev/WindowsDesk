@@ -1,17 +1,20 @@
-//! A small dialog that shows the device id of a freshly installed agent.
+//! A small dialog that shows the device id of a freshly installed agent and
+//! lets the operator set the permanent password for remote access.
 //!
 //! A stealth build deliberately keeps the host free of any visible artefact,
 //! but whoever just deployed it still has to learn the id to be able to
-//! connect. This window is that one moment: it is shown once, right after the
-//! install finished, it carries a copy button and a close button, and closing
-//! it ends the process. Nothing of it survives the install, and the boot path
-//! - the service and the "--server" process it supervises - never opens a
+//! connect, and it still has to be reachable without a human at the keyboard.
+//! This window is that one moment: it is shown once, right after the install
+//! finished, it shows the id, it takes the permanent password, and closing it
+//! ends the process. Nothing of it survives the install, and the boot path -
+//! the service and the "--server" process it supervises - never opens a
 //! window at all.
 
 use hbb_common::{config::Config, log};
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use winapi::shared::minwindef::{BOOL, HINSTANCE, LPARAM, LRESULT, UINT, WPARAM};
 use winapi::shared::windef::{HMENU, HWND};
@@ -25,8 +28,77 @@ use winapi::um::winuser::*;
 const WINDOW_CLASS_NAME: &str = "RustDeskDeviceIdWindow";
 const CONTROL_ID_COPY: usize = 1001;
 const CONTROL_ID_CLOSE: usize = 1002;
+const CONTROL_ID_SET_PASSWORD: usize = 1003;
 
 static DEVICE_ID: OnceLock<String> = OnceLock::new();
+/// Set once the password has been accepted by the running server.
+static PASSWORD_SET: AtomicBool = AtomicBool::new(false);
+/// The password edit control, so the window procedure can read it.
+static PASSWORD_EDIT: AtomicIsize = AtomicIsize::new(0);
+/// The edit control's original window procedure, kept so the subclass can
+/// forward everything it does not care about.
+static PASSWORD_EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
+/// The text the operator typed, kept by the subclass.
+///
+/// A control with ES_PASSWORD refuses to hand out its text: the window manager
+/// answers WM_GETTEXT with an empty string so that the password cannot be read
+/// out of the control's message queue. That holds for this process as well,
+/// which is exactly the process that has to submit it - and the guard does not
+/// look at the style bit, so removing ES_PASSWORD for the duration of the
+/// message does not help. The subclass therefore keeps its own copy of what
+/// was typed, driven by the input the control receives.
+static PASSWORD_TEXT: Mutex<String> = Mutex::new(String::new());
+/// The status line, so the window procedure can report the outcome.
+static STATUS_TEXT: AtomicIsize = AtomicIsize::new(0);
+
+/// Subclass of the password edit control, keeping a copy of the typed text.
+unsafe extern "system" fn password_edit_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CHAR => {
+            let ch = wparam as u16;
+            // Printable characters only: the control turns the others into
+            // editing commands that it handles itself.
+            if ch >= 0x20 && ch != 0x7f {
+                if let Some(c) = char::from_u32(ch as u32) {
+                    PASSWORD_TEXT.lock().unwrap().push(c);
+                }
+            }
+        }
+        WM_KEYDOWN => {
+            if wparam as u32 == 0x08 {
+                // VK_BACK
+                PASSWORD_TEXT.lock().unwrap().pop();
+            }
+        }
+        WM_PASTE => {
+            use arboard::Clipboard as ClipboardContext;
+            if let Ok(mut ctx) = ClipboardContext::new() {
+                if let Ok(text) = ctx.get_text() {
+                    PASSWORD_TEXT.lock().unwrap().push_str(&text);
+                }
+            }
+        }
+        WM_CLEAR => {
+            PASSWORD_TEXT.lock().unwrap().clear();
+        }
+        _ => {}
+    }
+    let original = PASSWORD_EDIT_PROC.load(Ordering::Relaxed);
+    match original {
+        0 => DefWindowProcW(hwnd, msg, wparam, lparam),
+        proc => std::mem::transmute::<isize, WNDPROC>(proc).unwrap()(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+        ),
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -72,6 +144,55 @@ fn copy_id_to_clipboard() {
     }
 }
 
+fn set_status(text: &str) {
+    let hwnd = STATUS_TEXT.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let text = wide(text);
+        SetWindowTextW(hwnd, text.as_ptr());
+    }
+}
+
+/// Read what the operator typed into the password field.
+fn read_password() -> String {
+    PASSWORD_TEXT.lock().unwrap().trim().to_owned()
+}
+
+/// Hand the typed password to the running server, which owns the agent
+/// configuration and the salt.
+fn submit_password() {
+    let password = read_password();
+    if password.is_empty() {
+        set_status("密码不能为空");
+        return;
+    }
+    match crate::ipc::set_permanent_password(password) {
+        Ok(()) => {
+            PASSWORD_SET.store(true, Ordering::Relaxed);
+            set_status("密码已设置，远程连接请使用该密码");
+            log::info!("Permanent password set from the install window");
+            unsafe {
+                let hwnd = PASSWORD_EDIT.load(Ordering::Relaxed) as HWND;
+                if !hwnd.is_null() {
+                    let empty = wide("");
+                    SetWindowTextW(hwnd, empty.as_ptr());
+                }
+            }
+        }
+        Err(err) => {
+            set_status(&format!("设置失败: {err}"));
+            log::error!("Failed to set the permanent password: {err}");
+        }
+    }
+}
+
+/// Whether the agent can already be reached with a password.
+fn password_is_set() -> bool {
+    PASSWORD_SET.load(Ordering::Relaxed) || Config::has_permanent_password()
+}
+
 unsafe extern "system" fn id_window_proc(
     hwnd: HWND,
     msg: UINT,
@@ -88,6 +209,10 @@ unsafe extern "system" fn id_window_proc(
                 copy_id_to_clipboard();
                 0
             }
+            CONTROL_ID_SET_PASSWORD => {
+                submit_password();
+                0
+            }
             CONTROL_ID_CLOSE => {
                 DestroyWindow(hwnd);
                 0
@@ -95,6 +220,22 @@ unsafe extern "system" fn id_window_proc(
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         },
         WM_CLOSE => {
+            // Without a permanent password the agent cannot be reached
+            // unattended - there is no tray and no one at the keyboard to
+            // accept a connection - so make that a deliberate decision.
+            if !password_is_set() {
+                let text = wide("尚未设置永久密码。\n未设置密码时，远程连接将无法通过密码认证。\n\n仍要关闭吗？");
+                let caption = wide("RustDesk");
+                let answer = MessageBoxW(
+                    hwnd,
+                    text.as_ptr(),
+                    caption.as_ptr(),
+                    MB_OKCANCEL | MB_ICONWARNING,
+                );
+                if answer == IDCANCEL {
+                    return 0;
+                }
+            }
             DestroyWindow(hwnd);
             0
         }
@@ -111,6 +252,7 @@ unsafe fn create_controls(hwnd: HWND) {
     let id = DEVICE_ID.get().map(|s| s.as_str()).unwrap_or("");
     let static_class = wide("STATIC");
     let button_class = wide("BUTTON");
+    let edit_class = wide("EDIT");
 
     CreateWindowExW(
         0,
@@ -179,12 +321,64 @@ unsafe fn create_controls(hwnd: HWND) {
 
     CreateWindowExW(
         0,
+        static_class.as_ptr(),
+        wide("永久密码（远程连接时使用）").as_ptr(),
+        WS_CHILD | WS_VISIBLE,
+        16,
+        98,
+        328,
+        18,
+        hwnd,
+        null_mut(),
+        instance,
+        null_mut(),
+    );
+
+    let edit = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        edit_class.as_ptr(),
+        wide("").as_ptr(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+        16,
+        118,
+        328,
+        24,
+        hwnd,
+        null_mut(),
+        instance,
+        null_mut(),
+    );
+    PASSWORD_EDIT.store(edit as isize, Ordering::Relaxed);
+    if !edit.is_null() {
+        // The masked control does not hand out its text, so the edit control
+        // is subclassed to be able to read what the operator typed.
+        let original = SetWindowLongPtrW(edit, GWLP_WNDPROC, password_edit_proc as isize);
+        PASSWORD_EDIT_PROC.store(original as isize, Ordering::Relaxed);
+    }
+
+    CreateWindowExW(
+        0,
+        button_class.as_ptr(),
+        wide("设置密码 (Set)").as_ptr(),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        16,
+        152,
+        100,
+        28,
+        hwnd,
+        CONTROL_ID_SET_PASSWORD as HMENU,
+        instance,
+        null_mut(),
+    );
+
+    CreateWindowExW(
+        0,
         button_class.as_ptr(),
         wide("复制 ID (Copy)").as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        128,
+        124,
+        152,
         100,
-        96,
         28,
         hwnd,
         CONTROL_ID_COPY as HMENU,
@@ -198,14 +392,36 @@ unsafe fn create_controls(hwnd: HWND) {
         wide("关闭 (Close)").as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         232,
+        152,
         100,
-        96,
         28,
         hwnd,
         CONTROL_ID_CLOSE as HMENU,
         instance,
         null_mut(),
     );
+
+    let status = CreateWindowExW(
+        0,
+        static_class.as_ptr(),
+        wide("").as_ptr(),
+        WS_CHILD | WS_VISIBLE | SS_LEFT,
+        16,
+        186,
+        328,
+        18,
+        hwnd,
+        null_mut(),
+        instance,
+        null_mut(),
+    );
+    STATUS_TEXT.store(status as isize, Ordering::Relaxed);
+
+    if password_is_set() {
+        set_status("已设置永久密码，可直接修改");
+    } else {
+        set_status("请设置永久密码，否则无法无人值守远程连接");
+    }
 }
 
 unsafe fn run_window() {
@@ -237,7 +453,7 @@ unsafe fn run_window() {
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         380,
-        180,
+        240,
         null_mut(),
         null_mut(),
         instance,
@@ -262,9 +478,9 @@ unsafe fn run_window() {
     }
 }
 
-/// Show the device id of this machine in a window the operator can read and
-/// close. Blocks until the window is closed, then the caller - a short lived
-/// process of its own - ends.
+/// Show the device id of this machine in a window the operator can read, set
+/// the permanent password in, and close. Blocks until the window is closed,
+/// then the caller - a short lived process of its own - ends.
 pub fn show_device_id_window() {
     let id = fetch_device_id();
     if id.is_empty() {
