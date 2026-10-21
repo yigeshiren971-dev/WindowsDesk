@@ -3983,11 +3983,15 @@ fn get_import_config(exe: &str) -> String {
     let config_path = escape_nested_cmd_ampersands(config_path.to_str().unwrap_or(""));
     format!("
 sc stop {app_name}
+timeout /t 1 /nobreak > nul
 sc delete {app_name}
+timeout /t 2 /nobreak > nul
 sc create {app_name} binpath= \"\\\"{exe}\\\" --import-config \\\"{config_path}\\\"\" start= auto DisplayName= \"{app_name} Service\"
 sc start {app_name}
 sc stop {app_name}
+timeout /t 1 /nobreak > nul
 sc delete {app_name}
+timeout /t 2 /nobreak > nul
 ",
     app_name = crate::get_app_name(),
 )
@@ -4019,6 +4023,10 @@ if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{ap
             }
         };
         format!("
+sc stop {app_name}
+timeout /t 1 /nobreak > nul
+sc delete {app_name}
+timeout /t 2 /nobreak > nul
 sc create {app_name} binpath= \"\\\"{exe}\\\" --service\" start= auto DisplayName= \"{display_name}\"
 sc start {app_name}
 ",
