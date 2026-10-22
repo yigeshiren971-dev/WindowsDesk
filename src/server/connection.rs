@@ -2991,8 +2991,18 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
-                || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
+            // A stealth build never asks the person at the keyboard: there is
+            // no window to ask in, and the session is authenticated by the
+            // permanent password. The password itself is checked on the hash
+            // exchange, so this only decides whether a failed login may be
+            // approved by hand - which a stealth agent cannot do.
+            let approve_mode = if cfg!(feature = "stealth") {
+                ApproveMode::Password
+            } else {
+                password::approve_mode()
+            };
+            if (approve_mode == ApproveMode::Click && !allow_logon_screen_password)
+                || approve_mode == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
