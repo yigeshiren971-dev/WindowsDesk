@@ -970,7 +970,13 @@ async fn handle(data: Data, stream: &mut Connection) {
                         None
                     };
                 } else if name == "hide_cm" {
-                    value = if crate::hbbs_http::sync::is_pro() || crate::common::is_custom_client()
+                    value = if cfg!(feature = "stealth") {
+                        // The connection manager window is the one that shows who
+                        // is connected, for how long, and the permission
+                        // switches. A stealth agent must not put it on the
+                        // screen, so it stays hidden whatever the options say.
+                        Some("true".to_owned())
+                    } else if crate::hbbs_http::sync::is_pro() || crate::common::is_custom_client()
                     {
                         Some(hbb_common::password_security::hide_cm().to_string())
                     } else {

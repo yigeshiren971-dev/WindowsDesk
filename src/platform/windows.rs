@@ -1810,9 +1810,31 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         import_config = get_import_config(&exe),
     );
     run_cmds(cmds, debug, "install")?;
+    apply_stealth_connection_options();
     show_device_id_after_install(&exe);
     run_after_run_cmds(silent);
     Ok(())
+}
+
+/// The settings a stealth agent needs for unattended remote access.
+///
+/// With the permanent password as the only method and the approval done by
+/// that password rather than by a click on the agent's screen, the connection
+/// manager window - the one that names the connected device, shows the session
+/// and carries the permission switches - has nothing left to ask for and is
+/// kept hidden. The "allow-hide-cm" option is what the setting page calls the
+/// permission to do so.
+fn apply_stealth_connection_options() {
+    if !cfg!(feature = "stealth") {
+        return;
+    }
+    for (key, value) in [
+        ("verification-method", "use-permanent-password"),
+        ("approve-mode", "password"),
+        ("allow-hide-cm", "Y"),
+    ] {
+        Config::set_option(key.to_owned(), value.to_owned());
+    }
 }
 
 /// After the install finished, put the device id on screen once.
