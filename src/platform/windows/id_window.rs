@@ -50,6 +50,8 @@ static PASSWORD_EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
 static PASSWORD_TEXT: Mutex<String> = Mutex::new(String::new());
 /// The status line, so the window procedure can report the outcome.
 static STATUS_TEXT: AtomicIsize = AtomicIsize::new(0);
+/// Set once the close button has asked for a confirmation.
+static CLOSE_CONFIRM_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Subclass of the password edit control, keeping a copy of the typed text.
 unsafe extern "system" fn password_edit_proc(
@@ -104,28 +106,20 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Read the device id, preferring the one the running server settled on.
+/// Read the device id of this machine.
 ///
-/// The id lives in the "--server" process in the user session, and the service
-/// only starts that process a moment after the install script finished. The
-/// first read can therefore still be answered by the local configuration, and
-/// a locally generated id may differ from the one the server picks up. So the
-/// value is only accepted once two consecutive reads agree.
+/// The id the agent answers to is the one in the local configuration: the
+/// running "--server" process writes it there when it generates it and reads
+/// it from there on every start, so both sides always agree. Asking the server
+/// over the main IPC is only needed when the local configuration does not have
+/// one yet - and that call blocks for as long as no server is listening, which
+/// is why it is made last and never on the way to an id that is already known.
 fn fetch_device_id() -> String {
-    let mut previous = String::new();
-    for _ in 0..15 {
-        std::thread::sleep(Duration::from_millis(1000));
-        let id = crate::ipc::get_id();
-        if !id.is_empty() && id == previous {
-            return id;
-        }
-        previous = id;
+    let local = Config::get_id();
+    if !local.is_empty() {
+        return local;
     }
-    if previous.is_empty() {
-        Config::get_id()
-    } else {
-        previous
-    }
+    crate::ipc::get_id()
 }
 
 fn copy_id_to_clipboard() {
@@ -193,6 +187,21 @@ fn password_is_set() -> bool {
     PASSWORD_SET.load(Ordering::Relaxed) || Config::has_permanent_password()
 }
 
+/// Decide whether the window may close.
+///
+/// The first press of the close button, without a password set, only warns:
+/// the window stays open and the status line asks for a confirmation, so the
+/// second press closes it. That keeps the warning in the same window instead of
+/// a modal box, which cannot be raised from inside a window procedure without
+/// breaking its message loop.
+fn close_allowed() -> bool {
+    if password_is_set() || CLOSE_CONFIRM_PENDING.swap(true, Ordering::Relaxed) {
+        return true;
+    }
+    set_status("尚未设置永久密码，远程连接将无法通过密码认证。再点一次「关闭」可退出。");
+    false
+}
+
 unsafe extern "system" fn id_window_proc(
     hwnd: HWND,
     msg: UINT,
@@ -214,30 +223,28 @@ unsafe extern "system" fn id_window_proc(
                 0
             }
             CONTROL_ID_CLOSE => {
-                DestroyWindow(hwnd);
-                0
+                if !close_allowed() {
+                    0
+                } else {
+                    DestroyWindow(hwnd);
+                    0
+                }
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         },
         WM_CLOSE => {
             // Without a permanent password the agent cannot be reached
             // unattended - there is no tray and no one at the keyboard to
-            // accept a connection - so make that a deliberate decision.
-            if !password_is_set() {
-                let text = wide("尚未设置永久密码。\n未设置密码时，远程连接将无法通过密码认证。\n\n仍要关闭吗？");
-                let caption = wide("RustDesk");
-                let answer = MessageBoxW(
-                    hwnd,
-                    text.as_ptr(),
-                    caption.as_ptr(),
-                    MB_OKCANCEL | MB_ICONWARNING,
-                );
-                if answer == IDCANCEL {
-                    return 0;
-                }
+            // accept a connection - so making that a deliberate decision is
+            // worth it. A modal box cannot be raised from inside the window
+            // procedure without breaking the message loop, so the close button
+            // asks once and then closes on the second press.
+            if !close_allowed() {
+                0
+            } else {
+                DestroyWindow(hwnd);
+                0
             }
-            DestroyWindow(hwnd);
-            0
         }
         WM_DESTROY => {
             PostQuitMessage(0);
@@ -482,15 +489,20 @@ unsafe fn run_window() {
 /// the permanent password in, and close. Blocks until the window is closed,
 /// then the caller - a short lived process of its own - ends.
 pub fn show_device_id_window() {
+    log::info!("show id window: fetching the device id");
     let id = fetch_device_id();
+    log::info!("show id window: device id is {id}");
     if id.is_empty() {
         log::error!("Failed to determine the device id");
         return;
     }
     if DEVICE_ID.set(id).is_err() {
+        log::error!("show id window: the device id was already set");
         return;
     }
+    log::info!("show id window: creating the window");
     unsafe {
         run_window();
     }
+    log::info!("show id window: closed");
 }
