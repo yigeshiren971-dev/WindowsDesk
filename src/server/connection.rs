@@ -6319,6 +6319,21 @@ async fn start_ipc(
     mut rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
     tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
 ) -> ResultType<()> {
+    // A stealth build has no connection manager window, so it also does not want
+    // this session to depend on that helper process. When the helper exits, the
+    // bridge ends and the whole session is torn down - which the control side
+    // then retries, producing a reconnect loop - and the helper does exit on its
+    // own once it believes no client is connected. The session streams carry the
+    // remote control traffic themselves; only the helper's extras (its window,
+    // its click-time and file-block relay) are given up here, and a stealth
+    // agent wants none of those.
+    if cfg!(feature = "stealth") {
+        log::info!("stealth build: session does not use the connection manager");
+        drop(rx_to_cm);
+        drop(tx_from_cm);
+        return Ok(());
+    }
+
     use hbb_common::anyhow::anyhow;
 
     loop {

@@ -289,13 +289,12 @@ void runConnectionManagerScreen() async {
     const DesktopServerPage(),
     MyTheme.currentThemeMode(),
   );
-  // The connection manager must never appear on the agent's desktop - not
-  // usually, not when the configuration says otherwise, not when the IPC
-  // answers 'false'. The window names the connected peer and carries the
-  // permission switches, and this build exists to leave the desktop untouched.
-  // Making it unconditional also removes the one case that used to depend on a
-  // race: the IPC is not up yet when this window is started.
-  const hide = true;
+  // The connection manager is the window that names the connected peer and
+  // carries the permission switches, so it must stay off the agent's desktop.
+  // The Rust side answers 'true' for a stealth build, unconditionally; the
+  // guard in showCmWindow() and the skip-taskbar toggle below make sure that no
+  // other call site can bring the window back.
+  final hide = await bind.cmGetConfig(name: "hide_cm") != 'false';
   gFFI.serverModel.hideCm = hide;
   if (hide) {
     try {
@@ -359,8 +358,13 @@ hideCmWindow({bool isStartup = false}) async {
     await windowManager.setSkipTaskbar(true);
   } catch (_) {}
   if (isStartup) {
+    // Note: skipTaskbar is not passed in the startup options. Setting it here
+    // reconfigures a window the native runner has already created, and that
+    // makes the process exit before it can hide itself. The explicit
+    // setSkipTaskbar() above, and the hide below, are enough to keep the
+    // window off the taskbar.
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, skipTaskbar: true);
+        size: kConnectionManagerWindowSizeClosedChat);
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
