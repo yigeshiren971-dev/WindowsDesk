@@ -289,11 +289,24 @@ void runConnectionManagerScreen() async {
     const DesktopServerPage(),
     MyTheme.currentThemeMode(),
   );
-  final hide = await bind.cmGetConfig(name: "hide_cm") == 'true';
+  // The connection manager names the connected peer and carries the permission
+  // switches, so an agent that is meant to leave the desktop untouched must
+  // never put it on screen. The agent's own setting says so; if the question
+  // cannot be answered at all - the IPC may not be up yet when this window is
+  // started - staying hidden is the safe answer, because showing the window
+  // gives it a taskbar button.
+  final hide = await bind.cmGetConfig(name: "hide_cm") != 'false';
   gFFI.serverModel.hideCm = hide;
   if (hide) {
+    try {
+      // Keep it off the taskbar even for the moment before it is hidden.
+      await windowManager.setSkipTaskbar(true);
+    } catch (_) {}
     await hideCmWindow(isStartup: true);
   } else {
+    try {
+      await windowManager.setSkipTaskbar(false);
+    } catch (_) {}
     await showCmWindow(isStartup: true);
   }
   setResizable(false);
@@ -304,6 +317,14 @@ void runConnectionManagerScreen() async {
 bool _isCmReadyToShow = false;
 
 showCmWindow({bool isStartup = false}) async {
+  // Belt and braces: several paths ask for this window (the startup path, the
+  // per-client timer in server_model, the chat view). Once the agent has
+  // decided the connection manager stays hidden, none of them may bring it
+  // back - a visible window here means a taskbar button on the desktop.
+  if (gFFI.serverModel.hideCm) {
+    await hideCmWindow(isStartup: isStartup);
+    return;
+  }
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
@@ -331,6 +352,12 @@ showCmWindow({bool isStartup = false}) async {
 }
 
 hideCmWindow({bool isStartup = false}) async {
+  try {
+    // A hidden window normally leaves the taskbar by itself; asking explicitly
+    // also covers the moment before it is hidden, and the case where it was
+    // minimised first.
+    await windowManager.setSkipTaskbar(true);
+  } catch (_) {}
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat);
