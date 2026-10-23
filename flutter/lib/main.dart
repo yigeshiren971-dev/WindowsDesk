@@ -289,13 +289,13 @@ void runConnectionManagerScreen() async {
     const DesktopServerPage(),
     MyTheme.currentThemeMode(),
   );
-  // The connection manager names the connected peer and carries the permission
-  // switches, so an agent that is meant to leave the desktop untouched must
-  // never put it on screen. The agent's own setting says so; if the question
-  // cannot be answered at all - the IPC may not be up yet when this window is
-  // started - staying hidden is the safe answer, because showing the window
-  // gives it a taskbar button.
-  final hide = await bind.cmGetConfig(name: "hide_cm") != 'false';
+  // The connection manager must never appear on the agent's desktop - not
+  // usually, not when the configuration says otherwise, not when the IPC
+  // answers 'false'. The window names the connected peer and carries the
+  // permission switches, and this build exists to leave the desktop untouched.
+  // Making it unconditional also removes the one case that used to depend on a
+  // race: the IPC is not up yet when this window is started.
+  const hide = true;
   gFFI.serverModel.hideCm = hide;
   if (hide) {
     try {
@@ -360,7 +360,7 @@ hideCmWindow({bool isStartup = false}) async {
   } catch (_) {}
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat);
+        size: kConnectionManagerWindowSizeClosedChat, skipTaskbar: true);
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
@@ -429,6 +429,7 @@ WindowOptions getHiddenTitleBarWindowOptions(
     {bool isMainWindow = false,
     Size? size,
     bool center = false,
+    bool skipTaskbar = false,
     bool? alwaysOnTop}) {
   var defaultTitleBarStyle = TitleBarStyle.hidden;
   // we do not hide titlebar on win7 because of the frame overflow.
@@ -439,7 +440,7 @@ WindowOptions getHiddenTitleBarWindowOptions(
     size: size,
     center: center,
     backgroundColor: (isMacOS && isMainWindow) ? null : Colors.transparent,
-    skipTaskbar: false,
+    skipTaskbar: skipTaskbar,
     titleBarStyle: defaultTitleBarStyle,
     alwaysOnTop: alwaysOnTop,
   );
