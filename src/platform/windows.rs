@@ -52,7 +52,6 @@ use winapi::{
             AllocateAndInitializeSid, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
         },
         shellapi::ShellExecuteW,
-        sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO},
         winbase::*,
         wingdi::*,
         winnt::{
@@ -4311,11 +4310,11 @@ pub fn is_service_running(service_name: &str) -> bool {
 pub fn is_x64() -> bool {
     const PROCESSOR_ARCHITECTURE_AMD64: u16 = 9;
 
-    let mut sys_info = SYSTEM_INFO::default();
-    unsafe {
-        GetNativeSystemInfo(&mut sys_info as _);
-    }
-    unsafe { sys_info.u.s().wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 }
+    // Declared in win7_compat: taking GetNativeSystemInfo from winapi would
+    // pull the Windows 8 only GetSystemTimePreciseAsFileTime into the import
+    // table and the process would not start on Windows 7 at all.
+    let sys_info = super::win7_compat::native_system_info();
+    sys_info.processor_architecture == PROCESSOR_ARCHITECTURE_AMD64
 }
 
 pub fn release_arch_suffix() -> Option<&'static str> {
