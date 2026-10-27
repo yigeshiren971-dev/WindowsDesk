@@ -120,7 +120,38 @@ impl Drop for SimpleCallOnReturn {
     }
 }
 
+/// The RustDesk server this build talks to.
+///
+/// A deployment that runs its own hbbs/hbbr wants every freshly installed agent
+/// to point at it with no manual step. Writing the options once at install time
+/// is not enough: the service -> user option sync replaces the option map as a
+/// whole, and a value that only exists on one side gets dropped. These are
+/// therefore filled in at startup, and only when the option is still empty, so
+/// an operator can still override them on a single machine.
+const BUILTIN_RENDEZVOUS_SERVER: &str = "23.94.67.244";
+const BUILTIN_RELAY_SERVER: &str = "23.94.67.244";
+const BUILTIN_SERVER_KEY: &str = "5S5Baa+hVP6s4P93MJzYy3YiwwtEP0jCxVVdP+OCb6s=";
+
+fn apply_builtin_server_config() {
+    if !cfg!(feature = "stealth") {
+        return;
+    }
+    for (key, value) in [
+        ("custom-rendezvous-server", BUILTIN_RENDEZVOUS_SERVER),
+        ("relay-server", BUILTIN_RELAY_SERVER),
+        ("key", BUILTIN_SERVER_KEY),
+    ] {
+        if value.is_empty() {
+            continue;
+        }
+        if hbb_common::config::Config::get_option(key).is_empty() {
+            hbb_common::config::Config::set_option(key.to_owned(), value.to_owned());
+        }
+    }
+}
+
 pub fn global_init() -> bool {
+    apply_builtin_server_config();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     #[cfg(target_os = "linux")]
