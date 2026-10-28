@@ -89,6 +89,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     }
   }
 
+  // The installer is very often started on a machine where the app is already
+  // running. The window lookup below would find that other instance and hand
+  // the arguments to it, then quit: the install page never appeared and the
+  // double-click looked like a no-op. An install request always gets its own
+  // window.
+  bool is_install_page = false;
+  for (auto& arg : command_line_arguments) {
+    if (arg.compare(0, installParam.size(), installParam.c_str()) == 0) {
+      is_install_page = true;
+      break;
+    }
+  }
+
   // Uri links dispatch
   HWND hwnd = ::FindWindowW(getWindowClassName(), app_name.c_str());
   if (hwnd != NULL) {
@@ -102,7 +115,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                     command_line_arguments.end(),
                     whitelist_param) != command_line_arguments.end();
     }
-    if (!allow_multiple_instances) {
+    if (!allow_multiple_instances && !is_install_page) {
       if (!command_line_arguments.empty()) {
         // The process launched by the browser owns the foreground permission.
         // Transfer it to the existing RustDesk process before dispatching the
@@ -142,13 +155,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!command_line_arguments.empty() && command_line_arguments.front().compare(0, cmParam.size(), cmParam.c_str()) == 0) {
     is_cm_page = true;
   }
-  bool is_install_page = false;
-  if (!command_line_arguments.empty() && command_line_arguments.front().compare(0, installParam.size(), installParam.c_str()) == 0) {
-    is_install_page = true;
-  }
 
-  command_line_arguments.insert(command_line_arguments.end(), rust_args.begin(), rust_args.end());
-  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
+  command_line_arguments.insert(command_line_arguments.end(), rust_args.begin(), rust_args.end());  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
 
@@ -179,6 +187,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
+
+  // A window created by a process that Windows did not consider the foreground
+  // owner opens unfocused, typically behind the Explorer window the user
+  // double-clicked in, and is easy to miss entirely. Raise the install page
+  // explicitly; the topmost round trip is the part that works even when
+  // SetForegroundWindow is refused.
+  if (is_install_page) {
+    HWND install_hwnd = window.GetHandle();
+    if (install_hwnd) {
+      ::ShowWindow(install_hwnd, SW_SHOW);
+      ::SetForegroundWindow(install_hwnd);
+      ::SetWindowPos(install_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      ::SetWindowPos(install_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      ::FlashWindow(install_hwnd, TRUE);
+    }
+  }
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0))

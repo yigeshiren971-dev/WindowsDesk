@@ -180,6 +180,14 @@ fn setup(
         }
         std::fs::remove_dir_all(&dir).ok();
     }
+    // Even when the payload is already unpacked, the child still has to be
+    // granted the foreground slot. Without it the installer page opens behind
+    // whatever window the user double-clicked in, which reads as "nothing
+    // happened".
+    #[cfg(windows)]
+    if _args.is_empty() {
+        *_ui = true;
+    }
     let mut metadata_paths = reader.package_paths.clone();
     metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
     for file in reader.files.iter() {
@@ -257,13 +265,38 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
     let _child = cmd.spawn();
 
     #[cfg(windows)]
-    if _ui {
-        match _child {
-            Ok(child) => unsafe {
-                winapi::um::winuser::AllowSetForegroundWindow(child.id() as u32);
-            },
-            Err(e) => {
-                eprintln!("{:?}", e);
+    match &_child {
+        Ok(child) => {
+            if _ui {
+                unsafe {
+                    winapi::um::winuser::AllowSetForegroundWindow(child.id() as u32);
+                }
+            }
+        }
+        Err(e) => {
+            // A failed launch used to be a line on a console the user never
+            // sees. Say it out loud instead of leaving the double-click
+            // looking like it did nothing.
+            eprintln!("{:?}", e);
+            unsafe {
+                use winapi::um::winuser::{MessageBoxW, MB_ICONERROR, MB_OK};
+                let text: Vec<u16> = format!(
+                    "The installer could not start the application.\r\n\r\n{}",
+                    e
+                )
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+                let caption: Vec<u16> = "desk"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    caption.as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                );
             }
         }
     }
@@ -281,7 +314,14 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
+    // This build ships only as an installer, and the file is routinely renamed
+    // before it reaches a machine (localised name, download suffix, ...). Keying
+    // the installer off a file name that has to end in "install.exe" meant a
+    // double-click extracted the app and relaunched it with no arguments, which
+    // this build treats as a silent no-op: the window never appeared and the
+    // package looked dead. A double-click without arguments is the install
+    // request, whatever the file is called.
+    let click_setup = args.is_empty();
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
     #[cfg(not(windows))]
