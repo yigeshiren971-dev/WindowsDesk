@@ -2513,10 +2513,10 @@ pub fn is_outgoing_only() -> SyncReturn<bool> {
 }
 
 pub fn is_custom_client() -> SyncReturn<bool> {
-    // A stealth build carries its own name, but it is not a custom client: the
-    // user interface keeps the full set of entries, so nothing is lost by the
-    // rename. The behaviour on the Rust side stays the same.
-    SyncReturn(if cfg!(feature = "stealth") {
+    // Our renamed builds are not custom clients: the user interface keeps the
+    // full set of entries, so nothing is lost by the rename. The Rust side
+    // (updater and friends) keeps the custom-client behaviour.
+    SyncReturn(if cfg!(any(feature = "stealth", feature = "controller")) {
         false
     } else {
         crate::common::is_custom_client()

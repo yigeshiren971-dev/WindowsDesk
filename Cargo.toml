@@ -63,10 +63,16 @@ screencapturekit = ["cpal/screencapturekit"]
 # and the "--server" process it launches into the logged-on user session, so
 # the host stays controllable while nothing is drawn on the desktop.
 stealth = []
+# The controlling client: a full UI install without the agent service and
+# without the stealth silence. Pairing it with builtin-server puts the
+# deployment server in the network settings so it can reach the agents
+# immediately.
+controller = []
 # Ships the deployment's own rendezvous/relay server inside the agent: an
-# install points at that server with its key and needs no manual setup. Only
-# meaningful together with stealth, which is the flavour deployments ship.
-builtin-server = ["stealth"]
+# install points at that server with its key and needs no manual setup. The
+# agent builds also pass --stealth; the controller build passes this together
+# with --controller.
+builtin-server = []
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

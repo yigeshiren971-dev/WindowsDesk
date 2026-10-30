@@ -1463,7 +1463,14 @@ fn get_install_info_with_subkey(subkey: String) -> (String, String, String, Stri
     path = path.trim_end_matches('\\').to_owned();
     let start_menu = format!(
         "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\{}",
-        crate::get_app_name()
+        if cfg!(feature = "controller") {
+            // The controller install surfaces the entries in the start menu;
+            // a technical name ("desk") there would read as an unrelated folder
+            // and confuse the operator.
+            crate::get_display_app_name()
+        } else {
+            crate::get_app_name()
+        }
     );
     let exe = format!("{}\\{}.exe", path, crate::get_app_name());
     (subkey, path, start_menu, exe)
@@ -1619,6 +1626,17 @@ fn get_after_install(
 }
 
 pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
+    // A controller build also runs as the agent by default everywhere else in the
+    // code base, but the operator asked for a client machine: no service, and
+    // the standard launchers so the UI can be opened from the desktop.
+    let options = if cfg!(feature = "controller")
+        && !options.contains("desktopicon")
+        && !options.contains("startmenu")
+    {
+        format!("{options} desktopicon startmenu")
+    } else {
+        options.to_owned()
+    };
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
     let (installed_subkey, _, _, _) = get_install_info();
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
@@ -1691,8 +1709,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     if options.contains("desktopicon") {
         shortcuts = format!(
             "copy /Y \"{}\\{}.lnk\" \"%PUBLIC%\\Desktop\\\"",
-            tmp_path,
-            crate::get_app_name()
+            tmp_path, app_name
         );
         reg_value_desktop_shortcuts = "1".to_owned();
     }
@@ -4053,7 +4070,9 @@ timeout /t 2 /nobreak > nul
 }
 
 fn get_create_service(exe: &str) -> String {
-    if config::is_outgoing_only() {
+    // A controller install does not register the agent service: the machine only
+    // makes outgoing connections, and its UI runs on demand.
+    if config::is_outgoing_only() || cfg!(feature = "controller") {
         return "".to_string();
     }
     let stop = Config::get_option("stop-service") == "Y";

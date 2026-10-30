@@ -145,6 +145,14 @@ def make_parser():
              '--stealth. Without it the package is generic.'
     )
     parser.add_argument(
+        '--controller',
+        action='store_true',
+        help='Enable the "controller" cargo feature: install without the '
+             'agent service, keep the full interface and the standard '
+             'launchers. Use with --builtin-server to point the client at '
+             'the deployment server.'
+    )
+    parser.add_argument(
         '--portable',
         action='store_true',
         help='Build windows portable'
@@ -336,11 +344,17 @@ def get_features(args):
     if args.stealth:
         features.append('stealth')
     if args.builtin_server:
-        if args.stealth:
+        if args.stealth or args.controller:
             features.append('builtin-server')
         else:
             print('warning: --builtin-server ignored: it only makes sense '
-                  'together with --stealth')
+                  'together with --stealth or --controller')
+    if args.controller:
+        if args.stealth:
+            print('error: --controller and --stealth are mutually exclusive: '
+                  'the controller keeps the interface, stealth hides it')
+            exit(-1)
+        features.append('controller')
     if args.flutter:
         features.append('flutter')
     if args.unix_file_copy_paste:
