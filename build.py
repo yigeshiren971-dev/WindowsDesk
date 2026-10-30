@@ -137,6 +137,14 @@ def make_parser():
              'and never opens a window.'
     )
     parser.add_argument(
+        '--builtin-server',
+        action='store_true',
+        help='Enable the "builtin-server" cargo feature: the package carries '
+             'the deployment rendezvous/relay address and key, so a fresh '
+             'install needs no manual server configuration. Requires '
+             '--stealth. Without it the package is generic.'
+    )
+    parser.add_argument(
         '--portable',
         action='store_true',
         help='Build windows portable'
@@ -327,6 +335,12 @@ def get_features(args):
         features.append('vram')
     if args.stealth:
         features.append('stealth')
+    if args.builtin_server:
+        if args.stealth:
+            features.append('builtin-server')
+        else:
+            print('warning: --builtin-server ignored: it only makes sense '
+                  'together with --stealth')
     if args.flutter:
         features.append('flutter')
     if args.unix_file_copy_paste:

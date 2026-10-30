@@ -63,6 +63,10 @@ screencapturekit = ["cpal/screencapturekit"]
 # and the "--server" process it launches into the logged-on user session, so
 # the host stays controllable while nothing is drawn on the desktop.
 stealth = []
+# Ships the deployment's own rendezvous/relay server inside the agent: an
+# install points at that server with its key and needs no manual setup. Only
+# meaningful together with stealth, which is the flavour deployments ship.
+builtin-server = ["stealth"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

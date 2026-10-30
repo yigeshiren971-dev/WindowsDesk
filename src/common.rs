@@ -122,20 +122,25 @@ impl Drop for SimpleCallOnReturn {
 
 /// The RustDesk server this build talks to.
 ///
-/// A deployment that runs its own hbbs/hbbr wants every freshly installed agent
-/// to point at it with no manual step. Writing the options once at install time
-/// is not enough: the service -> user option sync replaces the option map as a
-/// whole, and a value that only exists on one side gets dropped. These are
-/// therefore filled in at startup, and only when the option is still empty, so
-/// an operator can still override them on a single machine.
+/// Only binaries compiled with the `builtin-server` feature carry these - the
+/// generic package has nowhere to point at. A deployment that runs its own
+/// hbbs/hbbr wants every freshly installed agent to point at it with no manual
+/// step. Writing the options once at install time is not enough: the
+/// service -> user option sync replaces the option map as a whole, and a value
+/// that only exists on one side gets dropped. These are therefore filled in at
+/// startup, and only when the option is still empty, so an operator can still
+/// override them on a single machine.
+#[cfg(feature = "builtin-server")]
 const BUILTIN_RENDEZVOUS_SERVER: &str = "23.94.67.244";
+#[cfg(feature = "builtin-server")]
 const BUILTIN_RELAY_SERVER: &str = "23.94.67.244";
+#[cfg(feature = "builtin-server")]
 const BUILTIN_SERVER_KEY: &str = "5S5Baa+hVP6s4P93MJzYy3YiwwtEP0jCxVVdP+OCb6s=";
 
 fn apply_builtin_server_config() {
-    if !cfg!(feature = "stealth") {
-        return;
-    }
+    // A single #[cfg] - cfg!(feature) would keep the loop type-checked, and the
+    // constants do not exist in a generic build.
+    #[cfg(feature = "builtin-server")]
     for (key, value) in [
         ("custom-rendezvous-server", BUILTIN_RENDEZVOUS_SERVER),
         ("relay-server", BUILTIN_RELAY_SERVER),
