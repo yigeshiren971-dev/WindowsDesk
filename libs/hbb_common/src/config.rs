@@ -70,7 +70,11 @@ lazy_static::lazy_static! {
     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
     pub static ref APP_NAME: RwLock<String> = RwLock::new("desk".to_owned());
-    static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
+/// The brand shown to humans: window titles, the task manager description,
+/// the services label. Deliberately separate from APP_NAME, which is an
+/// identifier - service key, config file names, ipc endpoints - and has to
+/// stay a single lowercase word even though it never reads well on screen.
+pub static ref APP_DISPLAY_NAME: RwLock<String> = RwLock::new("Windows Desk".to_owned());    static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
     pub static ref DEFAULT_SETTINGS: RwLock<HashMap<String, String>> = Default::default();

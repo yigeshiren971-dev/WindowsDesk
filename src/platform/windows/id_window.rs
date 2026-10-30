@@ -451,7 +451,7 @@ unsafe fn run_window() {
         return;
     }
 
-    let title = wide(&format!("{} - 设备 ID", crate::get_app_name()));
+    let title = wide(&format!("{} - 设备 ID", crate::get_display_app_name()));
     let hwnd = CreateWindowExW(
         0,
         class_name.as_ptr(),

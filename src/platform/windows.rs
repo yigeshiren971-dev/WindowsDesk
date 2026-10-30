@@ -1646,7 +1646,10 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     if versions.len() > 2 {
         version_build = versions[2];
     }
-    let app_name = crate::get_app_name();
+    // Human-facing installs name the shortcuts, the programs-and-features
+    // entry and the publisher after the product; the service key and the
+    // extension registrations keep using the lowercase technical name.
+    let app_name = crate::get_display_app_name();
 
     let current_exe = std::env::current_exe()?;
     let cur_exe = current_exe
@@ -1938,10 +1941,11 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
+    if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\desk Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\desk Tray.lnk\"
     ",
         before_uninstall=get_before_uninstall(kill_self),
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
-        app_name = crate::get_app_name(),
+        app_name = crate::get_display_app_name(),
     ))
 }
 
@@ -4068,7 +4072,7 @@ if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{ap
             let configured = Config::get_option("service-display-name");
             let configured = configured.trim();
             if configured.is_empty() {
-                format!("{} Service", crate::get_app_name())
+                format!("{} Service", crate::get_display_app_name())
             } else {
                 configured.to_owned()
             }

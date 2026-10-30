@@ -2,7 +2,7 @@
 name = "rustdesk-portable-packer"
 version = "1.5.0"
 edition = "2021"
-description = "desk Remote Desktop"
+description = "Windows Desk"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -27,9 +27,9 @@ native-windows-gui = {version = "1.0", default-features = false, features = ["an
 
 [package.metadata.winres]
 LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
-ProductName = "desk"
+ProductName = "Windows Desk"
 OriginalFilename = "desk.exe"
-FileDescription = "desk Remote Desktop"
+FileDescription = "Windows Desk"
 #ProductVersion = ""
 
 [target.'cfg(target_os="windows")'.build-dependencies]
