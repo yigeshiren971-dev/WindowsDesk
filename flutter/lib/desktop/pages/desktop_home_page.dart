@@ -58,16 +58,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final isIncomingOnly = bind.isIncomingOnly();
+    // DIAG: a solid color proves the render path; then swap in the real page.
     return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
-    ));
+        child: Container(color: const Color(0xFF00B050), alignment: Alignment.center,
+            child: const Text('DIAG-GREEN', style: TextStyle(fontSize: 32, color: Colors.white))));
   }
 
   Widget _buildBlock({required Widget child}) {
