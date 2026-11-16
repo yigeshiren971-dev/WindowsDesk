@@ -859,6 +859,8 @@ impl InvokeUiSession for FlutterHandler {
     #[inline]
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+        #[cfg(target_os = "ios")]
+        ios_notify_rgba(display, rgba);
         self.on_rgba_soft_render(display, rgba);
     }
 
@@ -1707,6 +1709,48 @@ pub extern "C" fn session_get_rgba(session_uuid_str: *const char, display: usize
     }
 
     std::ptr::null()
+}
+
+#[cfg(target_os = "ios")]
+pub type IosRgbaCallback = unsafe extern "C" fn(
+    display: usize,
+    buffer: *const u8,
+    len: usize,
+    width: usize,
+    height: usize,
+    stride: usize,
+);
+
+#[cfg(target_os = "ios")]
+static IOS_RGBA_CALLBACK: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn rustdesk_register_ios_rgba_callback(cb: Option<IosRgbaCallback>) {
+    let addr = cb.map_or(0, |f| f as usize);
+    IOS_RGBA_CALLBACK.store(addr, Ordering::Release);
+}
+
+#[cfg(target_os = "ios")]
+#[inline]
+fn ios_notify_rgba(display: usize, rgba: &scrap::ImageRgb) {
+    let addr = IOS_RGBA_CALLBACK.load(Ordering::Acquire);
+    if addr != 0 && !rgba.raw.is_empty() && rgba.w > 0 && rgba.h > 0 {
+        let cb: IosRgbaCallback = unsafe { std::mem::transmute(addr) };
+        let min_row = rgba.w.saturating_mul(4);
+        let calc = rgba.raw.len() / rgba.h;
+        let stride = if calc >= min_row { calc } else { min_row };
+        unsafe {
+            cb(
+                display,
+                rgba.raw.as_ptr(),
+                rgba.raw.len(),
+                rgba.w,
+                rgba.h,
+                stride,
+            );
+        }
+    }
 }
 
 pub fn session_next_rgba(session_id: SessionID, display: usize) {

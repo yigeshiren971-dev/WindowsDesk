@@ -58,3 +58,9 @@ libsciter.dylib
 flutter/web/
 # libdrmtap is cloned at build time by build.py (not a submodule)
 /third_party/libdrmtap/
+
+# Release signing keys & credentials (never commit)
+*.keystore
+*.jks
+key.properties
+android-key.properties

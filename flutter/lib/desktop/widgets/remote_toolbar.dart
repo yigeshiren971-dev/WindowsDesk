@@ -2948,13 +2948,8 @@ class _RecordMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var ffi = Provider.of<FfiModel>(context);
+    Provider.of<FfiModel>(context);
     var recordingModel = Provider.of<RecordingModel>(context);
-    final hideRecordingButton =
-        bind.mainGetLocalOption(key: kOptionHideRecordingButton) == 'Y';
-    final visible = !hideRecordingButton &&
-        (recordingModel.start || ffi.permissions['recording'] != false);
-    if (!visible) return Offstage();
     return _IconMenuButton(
       assetName: 'assets/rec.svg',
       tooltip: recordingModel.start

@@ -15,18 +15,25 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.os.Bundle
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import android.util.Log
 import android.view.WindowManager
+import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
 import android.media.MediaCodecList
+import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
@@ -242,12 +249,21 @@ class MainActivity : FlutterActivity() {
         // which must not tear down a live session.
         if (isFinishing) {
             FFI.closeAllSessions()
+            thread {
+                try {
+                    saveRecordingsToGallery()
+                } catch (e: Exception) {
+                    Log.e(logTag, "saveRecordingsToGallery onDestroy failed", e)
+                }
+            }
         }
         mainService?.let {
             unbindService(serviceConnection)
         }
         super.onDestroy()
     }
+
+    private val recordingExportLock = Any()
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -266,6 +282,20 @@ class MainActivity : FlutterActivity() {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
+                "save_recordings_to_gallery" -> {
+                    val customDir = call.arguments as? String
+                    thread {
+                        val savedCount = try {
+                            saveRecordingsToGallery(customDir)
+                        } catch (e: Exception) {
+                            Log.e(logTag, "saveRecordingsToGallery failed", e)
+                            0
+                        }
+                        runOnUiThread {
+                            result.success(savedCount)
+                        }
+                    }
+                }
                 "init_service" -> {
                     Intent(activity, MainService::class.java).also {
                         bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
@@ -1006,5 +1036,439 @@ class MainActivity : FlutterActivity() {
     override fun onStart() {
         super.onStart()
         stopService(Intent(this, FloatingWindowService::class.java))
+        thread {
+            try {
+                val now = System.currentTimeMillis()
+                val staleFiles = listRecordingFiles(null).filter {
+                    it.length() > 0L && (now - it.lastModified()) > 10_000L
+                }
+                if (staleFiles.isNotEmpty()) {
+                    saveRecordingsToGallery(null)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun getScreenRecordDirs(customDir: String? = null): List<File> {
+        val dirs = linkedSetOf<File>()
+        if (!customDir.isNullOrBlank()) {
+            dirs.add(File(customDir))
+        }
+        val baseDirs = mutableListOf<File>()
+        getExternalFilesDir(null)?.let { baseDirs.add(it) }
+        baseDirs.add(filesDir)
+        filesDir.parentFile?.let { parent ->
+            baseDirs.add(File(parent, "app_flutter"))
+        }
+        val appSubDirs = listOf("desk", "Windows Desk", "RustDesk")
+        for (base in baseDirs) {
+            for (sub in appSubDirs) {
+                dirs.add(File(base, "$sub/ScreenRecord"))
+            }
+            dirs.add(File(base, "ScreenRecord"))
+            if (base.exists() && base.isDirectory) {
+                base.listFiles()?.forEach { child ->
+                    if (child.isDirectory) {
+                        val sr = File(child, "ScreenRecord")
+                        if (sr.exists() && sr.isDirectory) {
+                            dirs.add(sr)
+                        }
+                    }
+                }
+            }
+        }
+        return dirs.toList()
+    }
+
+    private fun listRecordingFiles(customDir: String? = null): List<File> {
+        val seenPaths = mutableSetOf<String>()
+        val files = mutableListOf<File>()
+        for (dir in getScreenRecordDirs(customDir)) {
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { f ->
+                    val name = f.name.lowercase()
+                    if (f.isFile && (name.endsWith(".webm") || name.endsWith(".mp4")) && !name.endsWith(".tmp.mp4")) {
+                        val pathKey = runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+                        if (seenPaths.add(pathKey)) {
+                            files.add(f)
+                        }
+                    }
+                }
+            }
+        }
+        return files
+    }
+
+    private fun saveRecordingsToGallery(customDir: String? = null): Int {
+        synchronized(recordingExportLock) {
+            // Allow Rust video_thread time to process RecordScreen(false) and drop WebmRecorder
+            Thread.sleep(250)
+            var candidateFiles = listRecordingFiles(customDir)
+            for (attempt in 0 until 10) {
+                Thread.sleep(100)
+                val nextFiles = listRecordingFiles(customDir)
+                if (nextFiles.isNotEmpty() && nextFiles.size == candidateFiles.size) {
+                    val sizesMatch = nextFiles.indices.all { idx ->
+                        nextFiles[idx].length() > 0L && nextFiles[idx].length() == candidateFiles[idx].length()
+                    }
+                    if (sizesMatch) {
+                        candidateFiles = nextFiles
+                        break
+                    }
+                }
+                candidateFiles = nextFiles
+            }
+
+            var savedCount = 0
+            for (file in candidateFiles) {
+                if (!file.exists() || file.length() <= 0L) continue
+                try {
+                    var exportFile = file
+                    var tempMp4: File? = null
+                    var mimeType = "video/mp4"
+                    if (file.name.lowercase().endsWith(".webm")) {
+                        val candidateMp4 = File(file.parentFile, file.nameWithoutExtension + ".tmp.mp4")
+                        if (convertWebmToMp4(file, candidateMp4) && candidateMp4.exists() && candidateMp4.length() > 0L) {
+                            exportFile = candidateMp4
+                            tempMp4 = candidateMp4
+                            mimeType = "video/mp4"
+                        } else {
+                            candidateMp4.delete()
+                            exportFile = file
+                            mimeType = "video/webm"
+                        }
+                    }
+                    val displayName = if (mimeType == "video/mp4") {
+                        file.nameWithoutExtension + ".mp4"
+                    } else {
+                        file.name
+                    }
+                    if (insertVideoToMediaStore(exportFile, displayName, mimeType)) {
+                        savedCount++
+                        tempMp4?.delete()
+                        file.delete()
+                    } else {
+                        tempMp4?.delete()
+                    }
+                } catch (e: Exception) {
+                    Log.e(logTag, "Failed to export recording ${file.name}", e)
+                }
+            }
+            return savedCount
+        }
+    }
+
+    private fun convertWebmToMp4(srcWebm: File, dstMp4: File): Boolean {
+        if (transcodeToH264Mp4(srcWebm, dstMp4)) {
+            return true
+        }
+        dstMp4.delete()
+        if (remuxToMp4(srcWebm, dstMp4)) {
+            return true
+        }
+        dstMp4.delete()
+        return false
+    }
+
+    private fun transcodeToH264Mp4(srcWebm: File, dstMp4: File): Boolean {
+        var extractor: MediaExtractor? = null
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var inputSurface: android.view.Surface? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        try {
+            extractor = MediaExtractor()
+            extractor.setDataSource(srcWebm.absolutePath)
+            var videoTrackIndex = -1
+            var inputFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    videoTrackIndex = i
+                    inputFormat = format
+                    break
+                }
+            }
+            if (videoTrackIndex < 0 || inputFormat == null) return false
+            extractor.selectTrack(videoTrackIndex)
+
+            val inputMime = inputFormat.getString(MediaFormat.KEY_MIME) ?: return false
+            val rawW = if (inputFormat.containsKey(MediaFormat.KEY_WIDTH)) inputFormat.getInteger(MediaFormat.KEY_WIDTH) else 1280
+            val rawH = if (inputFormat.containsKey(MediaFormat.KEY_HEIGHT)) inputFormat.getInteger(MediaFormat.KEY_HEIGHT) else 720
+            val width = (rawW and 0xFFFE).coerceAtLeast(16)
+            val height = (rawH and 0xFFFE).coerceAtLeast(16)
+
+            val outMime = MediaFormat.MIMETYPE_VIDEO_AVC
+            val outFormat = MediaFormat.createVideoFormat(outMime, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 4).coerceAtLeast(2_000_000))
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+
+            encoder = MediaCodec.createEncoderByType(outMime)
+            encoder.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            decoder = MediaCodec.createDecoderByType(inputMime)
+            decoder.configure(inputFormat, inputSurface, null, 0)
+            decoder.start()
+
+            dstMp4.delete()
+            muxer = MediaMuxer(dstMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var muxerTrackIndex = -1
+
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+            var extractorDone = false
+            var decoderDone = false
+            var encoderDone = false
+            var renderedFrames = 0
+            var writtenSamples = 0
+            var lastPtsUs = -1L
+            val deadlineMs = System.currentTimeMillis() + 45_000L
+            var lastProgressMs = System.currentTimeMillis()
+
+            while (!encoderDone) {
+                val nowMs = System.currentTimeMillis()
+                if (nowMs > deadlineMs || (nowMs - lastProgressMs) > 3_000L) {
+                    break
+                }
+
+                if (!extractorDone) {
+                    val inIdx = decoder.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                extractorDone = true
+                            } else {
+                                val sampleTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+                                decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
+                                extractor.advance()
+                            }
+                            lastProgressMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+
+                if (!decoderDone) {
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000)
+                    if (outIdx >= 0) {
+                        val doRender = decInfo.size > 0
+                        if (doRender) {
+                            decoder.releaseOutputBuffer(outIdx, decInfo.presentationTimeUs.coerceAtLeast(0L) * 1000L)
+                            renderedFrames++
+                        } else {
+                            decoder.releaseOutputBuffer(outIdx, false)
+                        }
+                        lastProgressMs = System.currentTimeMillis()
+                        if ((decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            decoderDone = true
+                            if (renderedFrames == 0) {
+                                break
+                            }
+                            encoder.signalEndOfInputStream()
+                        }
+                    }
+                }
+
+                while (true) {
+                    val encIdx = encoder.dequeueOutputBuffer(encInfo, 10_000)
+                    if (encIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        break
+                    } else if (encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxerStarted) {
+                            muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        lastProgressMs = System.currentTimeMillis()
+                    } else if (encIdx >= 0) {
+                        val encodedData = encoder.getOutputBuffer(encIdx)
+                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            encInfo.size = 0
+                        }
+                        if (encInfo.size > 0 && muxerStarted && encodedData != null) {
+                            if (encInfo.presentationTimeUs <= lastPtsUs) {
+                                encInfo.presentationTimeUs = lastPtsUs + 1000L
+                            }
+                            lastPtsUs = encInfo.presentationTimeUs
+                            encodedData.position(encInfo.offset)
+                            encodedData.limit(encInfo.offset + encInfo.size)
+                            muxer.writeSampleData(muxerTrackIndex, encodedData, encInfo)
+                            writtenSamples++
+                        }
+                        encoder.releaseOutputBuffer(encIdx, false)
+                        lastProgressMs = System.currentTimeMillis()
+                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            encoderDone = true
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            if (muxerStarted) {
+                muxer.stop()
+                muxerStarted = false
+            }
+            return writtenSamples > 0 && dstMp4.exists() && dstMp4.length() > 0L
+        } catch (e: Exception) {
+            Log.w(logTag, "transcodeToH264Mp4 fallback: ${e.message}")
+            return false
+        } finally {
+            try { decoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}
+            try { inputSurface?.release() } catch (_: Exception) {}
+            try { encoder?.stop() } catch (_: Exception) {}
+            try { encoder?.release() } catch (_: Exception) {}
+            if (muxerStarted) {
+                try { muxer?.stop() } catch (_: Exception) {}
+            }
+            try { muxer?.release() } catch (_: Exception) {}
+            try { extractor?.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun remuxToMp4(srcWebm: File, dstMp4: File): Boolean {
+        var extractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        try {
+            extractor = MediaExtractor()
+            extractor.setDataSource(srcWebm.absolutePath)
+            var videoTrackIndex = -1
+            var inputFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    videoTrackIndex = i
+                    inputFormat = format
+                    break
+                }
+            }
+            if (videoTrackIndex < 0 || inputFormat == null) return false
+            extractor.selectTrack(videoTrackIndex)
+
+            dstMp4.delete()
+            muxer = MediaMuxer(dstMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val dstTrack = muxer.addTrack(inputFormat)
+            muxer.start()
+            muxerStarted = true
+
+            val buffer = java.nio.ByteBuffer.allocate(2 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var writtenSamples = 0
+            var lastPtsUs = -1L
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                var ptsUs = extractor.sampleTime.coerceAtLeast(0L)
+                if (ptsUs <= lastPtsUs) {
+                    ptsUs = lastPtsUs + 1000L
+                }
+                lastPtsUs = ptsUs
+                var flags = 0
+                if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    flags = MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+                info.set(0, size, ptsUs, flags)
+                muxer.writeSampleData(dstTrack, buffer, info)
+                writtenSamples++
+                extractor.advance()
+            }
+            muxer.stop()
+            muxerStarted = false
+            return writtenSamples > 0 && dstMp4.exists() && dstMp4.length() > 0L
+        } catch (e: Exception) {
+            Log.w(logTag, "remuxToMp4 fallback: ${e.message}")
+            return false
+        } finally {
+            if (muxerStarted) {
+                try { muxer?.stop() } catch (_: Exception) {}
+            }
+            try { muxer?.release() } catch (_: Exception) {}
+            try { extractor?.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun insertVideoToMediaStore(sourceFile: File, displayName: String, mimeType: String): Boolean {
+        val nowMs = System.currentTimeMillis()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Video.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/WindowsDesk")
+                put(MediaStore.Video.Media.DATE_ADDED, nowMs / 1000)
+                put(MediaStore.Video.Media.DATE_MODIFIED, nowMs / 1000)
+                put(MediaStore.Video.Media.DATE_TAKEN, nowMs)
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val resolver = applicationContext.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            return try {
+                FileInputStream(sourceFile).use { input ->
+                    resolver.openOutputStream(uri)?.use { output ->
+                        input.copyTo(output)
+                    } ?: throw IllegalStateException("openOutputStream returned null")
+                }
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+                try {
+                    val dcimFile = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                        "WindowsDesk/$displayName"
+                    )
+                    MediaScannerConnection.scanFile(
+                        applicationContext,
+                        arrayOf(dcimFile.absolutePath),
+                        arrayOf(mimeType),
+                        null
+                    )
+                } catch (_: Exception) {}
+                true
+            } catch (e: Exception) {
+                Log.e(logTag, "Failed inserting video into MediaStore", e)
+                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                false
+            }
+        } else {
+            return try {
+                val dcimDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                    "WindowsDesk"
+                )
+                if (!dcimDir.exists()) {
+                    dcimDir.mkdirs()
+                }
+                val destFile = File(dcimDir, displayName)
+                FileInputStream(sourceFile).use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                MediaScannerConnection.scanFile(
+                    applicationContext,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(mimeType),
+                    null
+                )
+                true
+            } catch (e: Exception) {
+                Log.e(logTag, "Failed copying video to DCIM", e)
+                false
+            }
+        }
     }
 }

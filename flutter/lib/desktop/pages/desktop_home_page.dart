@@ -58,10 +58,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    // DIAG: a solid color proves the render path; then swap in the real page.
-    return _buildBlock(
-        child: Container(color: const Color(0xFF00B050), alignment: Alignment.center,
-            child: const Text('DIAG-GREEN', style: TextStyle(fontSize: 32, color: Colors.white))));
+    // The deployment's controller: one clean page for making connections.
+    // The agent boards (own id / password / server widgets) belong to the
+    // controlled machine - they carry no information a controller needs and
+    // are plan fully dropped; the whole window is just the connection page.
+    return _buildBlock(child: ConnectionPage());
   }
 
   Widget _buildBlock({required Widget child}) {

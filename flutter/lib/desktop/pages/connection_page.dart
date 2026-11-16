@@ -2,10 +2,11 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -221,16 +222,34 @@ class _ConnectionPageState extends State<ConnectionPage>
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
-    if (_idController.text.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final curLocal =
+          bind.mainGetLocalOption(key: kOptionAllowAutoRecordOutgoing);
+      final curUser =
+          bind.mainGetUserDefaultOption(key: kOptionAllowAutoRecordOutgoing);
+      if (curLocal.isEmpty && curUser.isEmpty) {
+        await bind.mainSetLocalOption(
+            key: kOptionAllowAutoRecordOutgoing, value: 'Y');
+        await bind.mainSetUserDefaultOption(
+            key: kOptionAllowAutoRecordOutgoing, value: 'Y');
+      } else if (curLocal.isEmpty && curUser.isNotEmpty) {
+        await bind.mainSetLocalOption(
+            key: kOptionAllowAutoRecordOutgoing, value: curUser);
+      } else if (curUser.isEmpty && curLocal.isNotEmpty) {
+        await bind.mainSetUserDefaultOption(
+            key: kOptionAllowAutoRecordOutgoing, value: curLocal);
+      }
+      if (_idController.text.isEmpty) {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        if (lastRemoteId != _idController.id && mounted) {
           setState(() {
             _idController.id = lastRemoteId;
           });
         }
-      });
-    }
+      } else if (mounted) {
+        setState(() {});
+      }
+    });
     Get.put<TextEditingController>(_idEditingController);
     Get.put<IDTextEditingController>(_idController);
     windowManager.addListener(this);
@@ -303,25 +322,187 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   @override
   Widget build(BuildContext context) {
-    final isOutgoingOnly = bind.isOutgoingOnly();
+    // The controller page always renders a single connect view: no incoming
+    // furniture, no server strip.
     return Column(
       children: [
         Expanded(
-            child: Column(
-          children: [
-            Row(
-              children: [
-                Flexible(child: _buildRemoteIDTextField(context)),
-              ],
-            ).marginOnly(top: 22),
-            SizedBox(height: 12),
-            Divider().paddingOnly(right: 12),
-            Expanded(child: PeerTabPage()),
-          ],
-        ).paddingOnly(left: 12.0)),
-        if (!isOutgoingOnly) const Divider(height: 1),
-        if (!isOutgoingOnly) OnlineStatusWidget()
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Header: the deployment logo + what this window is for.
+                  Row(
+                    children: [
+                      loadIcon(26),
+                      const SizedBox(width: 10),
+                      Text(
+                        translate('Control Remote Desktop'),
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ],
+                  ).marginOnly(top: 16, bottom: 4),
+                  // The connect card, roomy and centered.
+                  _buildRemoteIDTextField(context)
+                      .marginSymmetric(vertical: 12),
+                  _buildScreenRecordBar(context).marginOnly(bottom: 8),
+                  const SizedBox(height: 4),
+                  Expanded(child: PeerTabPage()),
+                ],
+              ),
+            ),
+          ),
+        ),
+        // The bottom server/svc strip is agent furniture and the controller
+        // machine runs no service; showing "not running" there reads as an
+        // error although nothing is wrong.
       ],
+    );
+  }
+
+  Widget _buildScreenRecordBar(BuildContext context) {
+    final localOpt =
+        bind.mainGetLocalOption(key: kOptionAllowAutoRecordOutgoing);
+    final userOpt =
+        bind.mainGetUserDefaultOption(key: kOptionAllowAutoRecordOutgoing);
+    final autoRecord = option2bool(kOptionAllowAutoRecordOutgoing,
+        localOpt.isNotEmpty ? localOpt : userOpt);
+    final saveDir = bind.mainVideoSaveDirectory(root: false);
+
+    Future<void> toggleAutoRecord(bool val) async {
+      final strVal = bool2option(kOptionAllowAutoRecordOutgoing, val);
+      await bind.mainSetLocalOption(
+          key: kOptionAllowAutoRecordOutgoing, value: strVal);
+      await bind.mainSetUserDefaultOption(
+          key: kOptionAllowAutoRecordOutgoing, value: strVal);
+      if (mounted) setState(() {});
+    }
+
+    Future<void> chooseSaveDir() async {
+      String? initialDirectory;
+      try {
+        if (await Directory(saveDir).exists()) {
+          initialDirectory = saveDir;
+        }
+      } catch (_) {}
+      final selectedDirectory = await FilePicker.platform
+          .getDirectoryPath(initialDirectory: initialDirectory);
+      if (selectedDirectory != null && selectedDirectory.isNotEmpty) {
+        await bind.mainSetLocalOption(
+            key: kOptionVideoSaveDirectory, value: selectedDirectory);
+        if (mounted) setState(() {});
+      }
+    }
+
+    Future<void> openSaveDir() async {
+      try {
+        final d = Directory(saveDir);
+        if (!await d.exists()) {
+          await d.create(recursive: true);
+        }
+        if (isWindows) {
+          await Process.run('explorer', [saveDir]);
+        } else {
+          await launchUrlString('file://$saveDir');
+        }
+      } catch (_) {}
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        borderRadius: const BorderRadius.all(Radius.circular(10)),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.videocam_rounded,
+                  size: 18, color: Colors.redAccent),
+              const SizedBox(width: 6),
+              const Text(
+                '屏幕录制设置',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+              ),
+              const SizedBox(width: 16),
+              InkWell(
+                onTap: () => toggleAutoRecord(!autoRecord),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: Checkbox(
+                        value: autoRecord,
+                        onChanged: (v) {
+                          if (v != null) toggleAutoRecord(v);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Text(
+                      '连接时自动录制屏幕（断开时自动保存）',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              OutlinedButton.icon(
+                onPressed: chooseSaveDir,
+                icon: const Icon(Icons.folder_open, size: 15),
+                label: const Text('选择保存路径', style: TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: openSaveDir,
+                icon: const Icon(Icons.launch, size: 14),
+                label: const Text('打开目录', style: TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              const Text(
+                '当前录像保存路径：',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              Expanded(
+                child: InkWell(
+                  onTap: openSaveDir,
+                  child: Text(
+                    saveDir,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -344,15 +525,33 @@ class _ConnectionPageState extends State<ConnectionPage>
   /// Search for a peer.
   Widget _buildRemoteIDTextField(BuildContext context) {
     var w = Container(
-      width: 320 + 20 * 2,
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(24, 26, 24, 24),
       decoration: BoxDecoration(
           borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
+          border: Border.all(color: Theme.of(context).dividerColor),
+          boxShadow: [
+            BoxShadow(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.black.withOpacity(0.3)
+                  : Colors.black.withOpacity(0.06),
+              blurRadius: 10,
+              spreadRadius: 1,
+              offset: const Offset(0, 3),
+            ),
+          ]),
       child: Ink(
         child: Column(
           children: [
-            getConnectionPageTitle(context, false).marginOnly(bottom: 15),
+            // The window header already carries the title; the card repeats
+            // only a mute hint so the row does not read twice.
+            Text(
+              translate('Enter Remote ID'),
+              style: Theme.of(context)
+                  .textTheme
+                  .titleSmall
+                  ?.copyWith(color: Theme.of(context).hintColor),
+            ).marginOnly(bottom: 12),
             Row(
               children: [
                 Expanded(
@@ -434,7 +633,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                                   ? null
                                   : translate('Enter Remote ID'),
                               contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 15, vertical: 13)),
+                                  horizontal: 15, vertical: 15)),
                           controller: fieldTextEditingController,
                           inputFormatters: [IDTextInputFormatter()],
                           onChanged: (v) {
@@ -484,7 +683,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                                 child: ConstrainedBox(
                                   constraints: BoxConstraints(
                                     maxHeight: maxHeight,
-                                    maxWidth: 319,
+                                    maxWidth: 480,
                                   ),
                                   child: _allPeersLoader.peers.isEmpty &&
                                           !_allPeersLoader.isPeersLoaded
@@ -516,11 +715,15 @@ class _ConnectionPageState extends State<ConnectionPage>
               ],
             ),
             Padding(
-              padding: const EdgeInsets.only(top: 13.0),
+              padding: const EdgeInsets.only(top: 14.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                 SizedBox(
-                  height: 28.0,
+                  height: 34.0,
                   child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 22),
+                      textStyle: const TextStyle(fontSize: 15),
+                    ),
                     onPressed: () {
                       onConnect();
                     },

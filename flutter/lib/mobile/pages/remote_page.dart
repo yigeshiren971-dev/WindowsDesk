@@ -150,7 +150,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    if (gFFI.recordingModel.start) {
+      unawaited(bind.sessionRecordScreen(sessionId: sessionId, start: false));
+    }
     unawaited(bind.sessionClose(sessionId: sessionId));
+    if (isAndroid || isIOS) {
+      unawaited(gFFI.recordingModel.saveToGallery(gFFI, showToastOnSaved: true));
+    }
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
@@ -625,6 +631,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                             : onPressedTextChat(widget.id),
                                   ))
                         ]) +
+                  <Widget>[
+                    ChangeNotifierProvider.value(
+                      value: gFFI.recordingModel,
+                      child: Consumer<RecordingModel>(
+                        builder: (context, recordingModel, _) => IconButton(
+                          color: recordingModel.start
+                              ? Colors.redAccent
+                              : Colors.white,
+                          tooltip: translate(recordingModel.start
+                              ? 'Stop session recording'
+                              : 'Record session'),
+                          icon: Icon(recordingModel.start
+                              ? Icons.stop_circle
+                              : Icons.videocam),
+                          onPressed: () => recordingModel.toggle(),
+                        ),
+                      ),
+                    ),
+                  ] +
                   [
                     IconButton(
                       color: Colors.white,

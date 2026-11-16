@@ -191,6 +191,19 @@ impl Recorder {
         }
     }
 
+    fn has_key_frame(frame: &video_frame::Union) -> bool {
+        match frame {
+            video_frame::Union::Vp8s(vp8s) => vp8s.frames.iter().any(|f| f.key),
+            video_frame::Union::Vp9s(vp9s) => vp9s.frames.iter().any(|f| f.key),
+            video_frame::Union::Av1s(av1s) => av1s.frames.iter().any(|f| f.key),
+            #[cfg(feature = "hwcodec")]
+            video_frame::Union::H264s(h264s) => h264s.frames.iter().any(|f| f.key),
+            #[cfg(feature = "hwcodec")]
+            video_frame::Union::H265s(h265s) => h265s.frames.iter().any(|f| f.key),
+            _ => false,
+        }
+    }
+
     pub fn write_frame(
         &mut self,
         frame: &video_frame::Union,
@@ -200,9 +213,15 @@ impl Recorder {
         if self.check_failed {
             bail!("check failed");
         }
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
         let format = CodecFormat::from(frame);
         if format == CodecFormat::Unknown {
             bail!("unsupported frame type");
+        }
+        if self.pts.is_none() && !Self::has_key_frame(frame) {
+            return Ok(());
         }
         let res = self.check(w, h, format);
         if res.is_err() {
@@ -264,6 +283,13 @@ impl Recorder {
         let old_pts = self.pts;
         self.pts = Some(pts);
         if old_pts.clone().unwrap_or_default() > pts {
+            if matches!(
+                format,
+                CodecFormat::VP8 | CodecFormat::VP9 | CodecFormat::AV1
+            ) {
+                log::info!("pts {:?} -> {}, continue webm recording", old_pts, pts);
+                return Ok(());
+            }
             log::info!("pts {:?} -> {}, change record filename", old_pts, pts);
             self.inner = None;
             self.ctx2 = None;
@@ -291,6 +317,7 @@ struct WebmRecorder {
     key: bool,
     written: bool,
     start: Instant,
+    last_ts_ms: u64,
 }
 
 impl RecorderApi for WebmRecorder {
@@ -336,17 +363,33 @@ impl RecorderApi for WebmRecorder {
             key: false,
             written: false,
             start: Instant::now(),
+            last_ts_ms: 0,
         })
     }
 
     fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool {
         if frame.key {
             self.key = true;
+            if !self.written {
+                self.start = Instant::now();
+                self.last_ts_ms = 0;
+            }
         }
         if self.key {
+            let ts_ms = if !self.written {
+                0
+            } else {
+                let elapsed = self.start.elapsed().as_millis() as u64;
+                if elapsed <= self.last_ts_ms {
+                    self.last_ts_ms + 1
+                } else {
+                    elapsed
+                }
+            };
+            self.last_ts_ms = ts_ms;
             let ok = self
                 .vt
-                .add_frame(&frame.data, frame.pts as u64 * 1_000_000, frame.key);
+                .add_frame(&frame.data, ts_ms * 1_000_000, frame.key);
             if ok {
                 self.written = true;
             }
@@ -361,7 +404,10 @@ impl Drop for WebmRecorder {
     fn drop(&mut self) {
         let _ = std::mem::replace(&mut self.webm, None).map_or(false, |webm| webm.finalize(None));
         let mut state = RecordState::WriteTail;
-        if !self.written || self.start.elapsed().as_secs() < MIN_SECS {
+        if !self.written && self.start.elapsed().as_secs() < MIN_SECS {
+            std::fs::remove_file(&self.ctx2.filename).ok();
+            state = RecordState::RemoveFile;
+        } else if !self.written {
             std::fs::remove_file(&self.ctx2.filename).ok();
             state = RecordState::RemoveFile;
         }
@@ -425,7 +471,7 @@ impl Drop for HwRecorder {
     fn drop(&mut self) {
         self.muxer.as_mut().map(|m| m.write_tail().ok());
         let mut state = RecordState::WriteTail;
-        if !self.written || self.start.elapsed().as_secs() < MIN_SECS {
+        if !self.written {
             // The process cannot access the file because it is being used by another process
             self.muxer = None;
             std::fs::remove_file(&self.ctx2.filename).ok();

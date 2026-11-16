@@ -906,6 +906,7 @@ class FfiModel with ChangeNotifier {
         type == 'restarting' ||
         (type is String && type.contains('error'))) {
       parent.target?.inputModel.setRelativeMouseMode(false);
+      parent.target?.recordingModel.stopAndSave(showToastOnSaved: true);
     }
 
     if (type == 're-input-password') {
@@ -3976,22 +3977,108 @@ class RecordingModel with ChangeNotifier {
   RecordingModel(this.parent);
   bool _start = false;
   bool get start => _start;
+  bool _hasRecordedInSession = false;
+  bool get hasRecordedInSession => _hasRecordedInSession;
 
   toggle() async {
-    if (isIOS) return;
-    final sessionId = parent.target?.sessionId;
+    final ffi = parent.target;
+    final sessionId = ffi?.sessionId;
     if (sessionId == null) return;
-    final pi = parent.target?.ffiModel.pi;
+    final pi = ffi?.ffiModel.pi;
     if (pi == null) return;
     bool value = !_start;
-    if (value) {
-      await sessionRefreshVideo(sessionId, pi);
+    _start = value;
+    notifyListeners();
+    if (isIOS) {
+      if (value) {
+        _hasRecordedInSession = true;
+        await platformFFI.invokeMethod("start_ios_recording");
+        await sessionRefreshVideo(sessionId, pi);
+        showToast('开始录制屏幕，退出或停止时自动保存到相册');
+      } else {
+        try {
+          await bind.sessionRecordScreen(sessionId: sessionId, start: false);
+        } catch (_) {}
+        showToast('已停止录制，正在保存视频到相册...');
+        await saveToGallery(ffi, showToastOnSaved: true);
+      }
+      return;
     }
     await bind.sessionRecordScreen(sessionId: sessionId, start: value);
+    if (value) {
+      _hasRecordedInSession = true;
+      await sessionRefreshVideo(sessionId, pi);
+      if (isAndroid) {
+        showToast('开始录制屏幕，退出或停止时自动保存到相册');
+      } else {
+        try {
+          final dir = bind.mainVideoSaveDirectory(root: false);
+          showToast('开始录制屏幕，断开或停止时将自动保存至: $dir');
+        } catch (_) {}
+      }
+    } else if (isAndroid) {
+      showToast('已停止录制，正在保存视频到相册...');
+      await saveToGallery(ffi, showToastOnSaved: true);
+    } else {
+      try {
+        final dir = bind.mainVideoSaveDirectory(root: false);
+        showToast('屏幕录制已保存至: $dir');
+      } catch (_) {}
+    }
+  }
+
+  Future<void> stopAndSave({bool showToastOnSaved = true}) async {
+    if (!_start) return;
+    _start = false;
+    notifyListeners();
+    final ffi = parent.target;
+    final sessionId = ffi?.sessionId;
+    if (sessionId != null) {
+      try {
+        await bind.sessionRecordScreen(sessionId: sessionId, start: false);
+        await Future.delayed(const Duration(milliseconds: 150));
+      } catch (_) {}
+    }
+    if (isAndroid || isIOS) {
+      await saveToGallery(ffi, showToastOnSaved: showToastOnSaved);
+    } else if (showToastOnSaved) {
+      try {
+        final dir = bind.mainVideoSaveDirectory(root: false);
+        showToast('屏幕录制已自动保存至: $dir');
+      } catch (_) {}
+    }
+  }
+
+  Future<int> saveToGallery(FFI? ffi, {bool showToastOnSaved = true}) async {
+    if (!isAndroid && !isIOS) return 0;
+    try {
+      String dir = '';
+      try {
+        dir = bind.mainVideoSaveDirectory(root: false);
+      } catch (_) {}
+      final dynamic res =
+          await platformFFI.invokeMethod("save_recordings_to_gallery", dir);
+      final int count = res is int
+          ? res
+          : (res == true ? 1 : (int.tryParse(res?.toString() ?? '') ?? 0));
+      if (count > 0 && showToastOnSaved) {
+        showToast('屏幕录制已自动保存到相册');
+      }
+      return count;
+    } catch (e) {
+      debugPrint("saveToGallery error: $e");
+      return 0;
+    }
   }
 
   updateStatus(bool status) {
     _start = status;
+    if (status) {
+      _hasRecordedInSession = true;
+      if (isIOS) {
+        unawaited(platformFFI.invokeMethod("start_ios_recording"));
+      }
+    }
     notifyListeners();
   }
 }
@@ -4260,6 +4347,9 @@ class FFI {
       () async {
         if (message is EventToUI_Event) {
           if (message.field0 == "close") {
+            if (recordingModel.start) {
+              await recordingModel.stopAndSave(showToastOnSaved: true);
+            }
             closed = true;
             debugPrint('Exit session event loop');
             return;
@@ -4365,6 +4455,9 @@ class FFI {
 
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
+    if (recordingModel.start) {
+      await recordingModel.stopAndSave(showToastOnSaved: true);
+    }
     closed = true;
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
@@ -4406,7 +4499,10 @@ class FFI {
   }
 
   Future<bool> invokeMethod(String method, [dynamic arguments]) async {
-    return await platformFFI.invokeMethod(method, arguments);
+    final dynamic res = await platformFFI.invokeMethod(method, arguments);
+    if (res is bool) return res;
+    if (res is int) return res > 0;
+    return res != null;
   }
 
   Future<T?> invokeMethodWithResult<T>(String method,

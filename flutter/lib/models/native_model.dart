@@ -238,7 +238,12 @@ class PlatformFFI {
     } catch (e) {
       debugPrintStack(label: 'initialize failed: $e');
     }
-    version = await getVersion();
+    try {
+      version = await getVersion();
+    } catch (e) {
+      debugPrint('Failed to get package version: $e');
+      version = '1.5.3';
+    }
   }
 
   Future<bool> tryHandle(Map<String, dynamic> evt) async {
@@ -306,14 +311,20 @@ class PlatformFFI {
     });
   }
 
+  bool _allowPlatformChannel(String method) =>
+      isAndroid ||
+      (isIOS &&
+          (method == 'start_ios_recording' ||
+              method == 'save_recordings_to_gallery'));
+
   invokeMethod(String method, [dynamic arguments]) async {
-    if (!isAndroid) return Future<bool>(() => false);
+    if (!_allowPlatformChannel(method)) return Future<bool>(() => false);
     return await _toAndroidChannel.invokeMethod(method, arguments);
   }
 
   Future<T?> invokeMethodWithResult<T>(String method,
       [dynamic arguments]) async {
-    if (!isAndroid) return null;
+    if (!_allowPlatformChannel(method)) return null;
     return await _toAndroidChannel.invokeMethod<T>(method, arguments);
   }
 

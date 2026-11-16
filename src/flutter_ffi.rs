@@ -51,6 +51,10 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
     } else {
         crate::read_custom_client(custom_client_config);
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = crate::common::global_init();
+    }
     #[cfg(target_os = "android")]
     {
         // flexi_logger can't work when android_logger initialized.
@@ -72,10 +76,6 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
         use hbb_common::env_logger::*;
         init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "debug"));
         crate::common::test_nat_type();
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = crate::common::global_init();
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -2509,7 +2509,11 @@ pub fn is_incoming_only() -> SyncReturn<bool> {
 }
 
 pub fn is_outgoing_only() -> SyncReturn<bool> {
-    SyncReturn(config::is_outgoing_only())
+    SyncReturn(if cfg!(feature = "controller") {
+        true
+    } else {
+        config::is_outgoing_only()
+    })
 }
 
 pub fn is_custom_client() -> SyncReturn<bool> {
@@ -2532,7 +2536,11 @@ pub fn is_disable_ab() -> SyncReturn<bool> {
 }
 
 pub fn is_disable_account() -> SyncReturn<bool> {
-    SyncReturn(config::is_disable_account())
+    SyncReturn(if cfg!(feature = "controller") {
+        true
+    } else {
+        config::is_disable_account()
+    })
 }
 
 pub fn is_disable_group_panel() -> SyncReturn<bool> {
@@ -2978,6 +2986,7 @@ pub mod server_side {
                 crate::read_custom_client(&custom_client_config);
             }
         }
+        let _ = crate::common::global_init();
         std::thread::spawn(move || start_server(true));
     }
 

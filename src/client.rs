@@ -4140,6 +4140,9 @@ pub fn start_video_thread<F, T>(
                         let id = session.lc.read().unwrap().id.clone();
                         if let Some(handler) = video_handler.as_mut() {
                             handler.record_screen(start, id, display, is_view_camera);
+                            if start {
+                                session.refresh_video(display as _);
+                            }
                         }
                     }
                     _ => {}

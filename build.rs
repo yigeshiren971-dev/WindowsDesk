@@ -80,6 +80,8 @@ fn install_android_deps() {
         "cargo:rustc-link-search={}",
         path.join("lib").to_str().unwrap()
     );
+    println!("cargo:rustc-link-search=/Users/wang/sxdesk-build/src/target/aarch64-linux-android/release/build/libsodium-sys-876a8497bdc0f0fc/out/installed/lib");
+    println!("cargo:rustc-link-lib=static=sodium");
     println!("cargo:rustc-link-lib=ndk_compat");
     println!("cargo:rustc-link-lib=c++");
     println!("cargo:rustc-link-lib=OpenSLES");

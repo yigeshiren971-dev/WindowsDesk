@@ -406,6 +406,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
+                for (_, tx) in self.video_threads.iter() {
+                    tx.video_sender.send(MediaData::RecordScreen(false)).ok();
+                }
+                self.video_threads.clear();
                 // Stop client audio server.
                 if let Some(s) = self.stop_voice_call_sender.take() {
                     s.send(()).ok();
@@ -724,6 +728,10 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
+                for (_, tx) in self.video_threads.iter() {
+                    tx.video_sender.send(MediaData::RecordScreen(false)).ok();
+                }
+                self.video_threads.clear();
                 self.send_close_reason(peer, "").await;
                 return false;
             }
@@ -2691,7 +2699,11 @@ impl<T: InvokeUiSession> Remote<T> {
         self.video_threads.insert(display, video_thread);
         if self.video_threads.len() == 1 {
             let auto_record = LocalConfig::get_bool_option(keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING);
-            self.handler.lc.write().unwrap().record_state = auto_record;
+            if auto_record {
+                self.handler.lc.write().unwrap().record_state = true;
+            }
+            self.update_record_state();
+        } else if self.handler.lc.read().unwrap().record_state {
             self.update_record_state();
         }
     }
